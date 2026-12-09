@@ -2,7 +2,7 @@
    All content and data live in a private GitHub repo that the user picks at unlock.
    This file holds no content of its own. */
 'use strict';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 
 /* ---------------- small helpers ---------------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -42,6 +42,9 @@ const ICONS = {
   up: '<path d="M6 15l6-6 6 6"/>', down: '<path d="M6 9l6 6 6-6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0012 3z"/>',
   sync: '<path d="M20 11a8 8 0 00-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0014.3 4.9L20 16M20 20v-4h-4"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M14 6l4 4"/>',
+  video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3z"/>',
+  flag: '<path d="M5 21V4h11l-2 4 2 4H5"/>',
   shuffle: '<path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>'
 };
 const svg = (name, extra = '') => `<svg viewBox="0 0 24 24" aria-hidden="true" ${extra}>${ICONS[name] || ''}</svg>`;
@@ -65,7 +68,7 @@ const DB = (() => {
 })();
 
 /* ---------------- state ---------------- */
-const DEFAULT_LOCAL = {conn: null, me: null, theme: 'auto', size: 'm', accent: 'teal', autoSync: true, syncEvery: 5, startTab: 'today', hints: true, audioMax: 5, photoSize: 1600, haptics: true, confirmDeletes: true};
+const DEFAULT_LOCAL = {conn: null, me: null, theme: 'auto', size: 'm', accent: 'teal', autoSync: true, syncEvery: 5, startTab: 'today', hints: true, audioMax: 5, photoSize: 1600, haptics: true, confirmDeletes: true, since: 0, lastBackup: 0, backupSnooze: 0, rem: {}};
 let L = {...DEFAULT_LOCAL};      // this phone only (never synced)
 let CONTENT = null;               // content file from the private repo
 let CONTENT_SHA = null;
@@ -110,6 +113,7 @@ async function gh(path, {method = 'GET', body, raw = false, conn = L.conn} = {})
   try { res = await fetch(url, {method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store'}); }
   catch (e) { throw new GHError(0, 'No connection'); }
   if (!res.ok) { let m = ''; try { m = (await res.json()).message || ''; } catch (e) {} throw new GHError(res.status, m || res.statusText); }
+  try { const ex = res.headers.get('github-authentication-token-expiration'); if (ex && conn === L.conn && L.conn && !L.conn.expiresManual) { const day = ex.slice(0, 10); if (L.conn.expires !== day) { L.conn.expires = day; saveLocal(); } } } catch (e) {}
   if (res.status === 204) return null;
   return raw ? res.arrayBuffer() : res.json();
 }
@@ -282,11 +286,16 @@ function render() {
   if (!L.conn?.token || !CONTENT) { main.classList.add('locked'); main.innerHTML = viewUnlock(); return; }
   if (!L.me && (C().people || []).length) { main.classList.add('locked'); main.innerHTML = viewWho(); return; }
   const v = {today: viewToday, plan: viewPlan, track: viewTrack, library: viewLibrary, settings: viewSettings}[UI.tab] || viewToday;
+  const keep = {}; $$('form[data-form] [name]', main).forEach(el => { const k = `${el.form.dataset.form}|${el.form.dataset.step || ''}|${el.name}`; if (el.type !== 'radio' && el.value !== el.defaultValue && !(el.tagName === 'SELECT' && el.selectedIndex === 0 && !el.value)) keep[k] = el.value; });
   main.innerHTML = v();
+  for (const k in keep) { const [f, st, n] = k.split('|'); const el = $(`form[data-form="${f}"]${st ? `[data-step="${st}"]` : ''} [name="${n}"]`, main); if (el) el.value = keep[k]; }
   if (UI.tab === 'today') mountFlowActions();
   if (UI.tab === 'today') { const cur = $('.strip [aria-current="step"]'); cur?.scrollIntoView({block: 'nearest', inline: 'center'}); }
+  if (UI.tab === 'track') { const sg = $('.segscroll [aria-pressed="true"]'); if (sg) { const box = sg.parentElement; box.scrollLeft = sg.offsetLeft - box.clientWidth / 2 + sg.offsetWidth / 2; } }
 }
-function safeRender() { const a = document.activeElement; if (a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && a.type !== 'date')) && $('#main').contains(a)) { renderHeader(); badge(); return; } if (UI.rec) return; render(); }
+const isField = a => a && (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.tagName === 'INPUT' && !['date', 'checkbox', 'radio', 'file'].includes(a.type)));
+function safeRender() { const a = document.activeElement; if (isField(a) && ($('#main').contains(a) || $('#sheet').contains(a))) { renderHeader(); badge(); UI.pendingRender = true; return; } if (UI.rec) { UI.pendingRender = true; return; } UI.pendingRender = false; render(); }
+document.addEventListener('focusout', e => { if (!UI.pendingRender) return; setTimeout(() => { if (!isField(document.activeElement) && !UI.rec && UI.pendingRender) { UI.pendingRender = false; render(); } }, 400); });
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 2200); }
 
 /* ---------------- unlock ---------------- */
@@ -378,6 +387,9 @@ function stepStatus(s) {
   if (k === 'record') return mediaFor(dk()).length ? 'done' : '';
   if (k === 'routines') { const items = routineItems(s.routines); const n = items.filter(x => getRec(P.track, x.key)).length; return n === 0 ? '' : n >= items.length ? 'done' : 'partial'; }
   if (k === 'summary') return logGet('day', 'done') ? 'done' : '';
+  if (k === 'review') return reviewStatus(s);
+  if (k === 'counters') return countersStatus(s);
+  if (k === 'shelf') { const pk = shelfPick(dk()); return pk && getRec(P2.shelf, `pl|${pk[0].slice(3)}|${dk()}`) ? 'done' : ''; }
   if (k === 'period') return logGet(s.id, 'done') ? 'done' : '';
   return POS[`seen|${dk()}|${s.id}`] ? 'done' : '';
 }
@@ -387,7 +399,7 @@ function viewToday() {
   if (!steps.length) return `<div class="card empty">No steps are switched on. Turn some on in Settings.</div>`;
   const i = curStepIndex(steps); const s = steps[i]; const ctx = ctxFor(d);
   POS[`seen|${dk()}|${s.id}`] = 1; DB.set('pos', POS);
-  return `
+  return `${nudges()}
   <div class="daybar">
     <button class="icon-btn" type="button" data-act="dayShift" data-n="-1" aria-label="Previous day">${svg('left')}</button>
     <label class="daypick"><span>${today ? 'Today' : esc(dayLabel(d))}</span><small>${today ? esc(dayLabel(d)) : 'Tap to change day'}</small><input type="date" id="dayInput" value="${dk()}" aria-label="Pick a day"></label>
@@ -411,11 +423,14 @@ function mountFlowActions() {
 function renderStep(s, ctx) {
   const tip = s.tip && L.hints ? `<div class="tip">${svg('bulb')}<span>${esc(tpl(s.tip, ctx))}</span></div>` : '';
   switch (s.kind) {
-    case 'info': return `<div class="rows">${(s.rows || []).map(r => { const t = tplOk(r.text, ctx); return t ? `<div><b>${esc(r.label)}</b><span class="rtxt">${esc(t)}</span></div>` : ''; }).join('')}</div>${tip}`;
+    case 'review': return renderReview(s) + tip;
+    case 'counters': return renderCounters(s) + tip;
+    case 'shelf': return renderShelfStep(s) + tip;
+    case 'info': return dailyTip(s, UI.day) + `<div class="rows">${(s.rows || []).map(r => { const t = tplOk(r.text, ctx); return t ? `<div><b>${esc(r.label)}</b><span class="rtxt">${esc(t)}</span></div>` : ''; }).join('')}</div>${tip}`;
     case 'checklist': return `<ul class="list">${(s.items || []).map(it => checkRow(lk(s.id, it.id), P.log(UI.day), tpl(it.text, ctx), it.sub, it.tag)).join('')}</ul>${tip}`;
     case 'pick': return renderPick(s, ctx) + tip;
     case 'period': return renderPeriod(s) + tip;
-    case 'routines': return routineItems(s.routines, true).map(g => `<div><p class="blk-title">${esc(g.title)}</p><ul class="list">${g.items.map(x => checkRow(x.key, P.track, x.text)).join('')}</ul></div>`).join('') + tip;
+    case 'routines': return (s.balance ? balanceCard(ymd(addDays(UI.day, -6)), dk(), 'Last 7 days') : '') + routineItems(s.routines, true).map(g => `<div><p class="blk-title">${esc(g.title)}</p><ul class="list">${g.items.map(x => checkRow(x.key, P.track, x.text)).join('')}</ul></div>`).join('') + tip;
     case 'note': return renderNote(s) + tip;
     case 'record': return renderRecord(s) + tip;
     case 'summary': return renderSummary(s) + tip;
@@ -471,33 +486,37 @@ function renderNote(s) {
   const m = s.mood; const cur = logGet(s.id, 'mood');
   return `${m ? `<div><p class="blk-title">${esc(m.label || 'Mood')}</p><div class="moods">${m.options.map(o => `<button type="button" data-act="mood" data-step="${esc(s.id)}" data-v="${esc(o)}" aria-pressed="${cur === o}" aria-label="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>` : ''}
     ${(s.prompts || []).map((p, i) => `<label class="field">${esc(p)}<textarea data-note="${esc(s.id)}" data-i="${i}" rows="3">${esc(logGet(s.id, i) || '')}</textarea></label>`).join('')}
+    ${s.words ? `<div><p class="blk-title">${esc(s.words === true ? 'New word today?' : s.words)}</p>${wordForm(true)}${entries(P2.words, 'w|').filter(([, v]) => v.date === dk()).map(([, v]) => `<span class="chip" style="margin:6px 6px 0 0">${esc(v.text)}</span>`).join('')}</div>` : ''}
     <p class="tiny muted">Saves as you type.</p>`;
 }
 function mediaFor(day) { const d = parseDay(day); return entries(P.log(d), `${day}|media|`).sort((a, b) => a[1].at - b[1].at); }
 function renderRecord() {
-  const items = mediaFor(dk()); const r = UI.rec;
+  const items = mediaFor(dk()); const r = UI.rec && UI.rec.target !== 'shelf';
   return `${r ? `<div class="rec-live"><span class="rdot"></span><span class="time" id="recTime">0:00</span><button class="btn primary" type="button" data-act="recStop">${svg('stop')} Stop</button></div>`
       : `<div class="row nowrap"><button class="btn primary grow" type="button" data-act="recStart">${svg('mic')} Record voice</button><label class="btn grow" style="position:relative">${svg('camera')} Add photo<input type="file" accept="image/*" id="photoInput" style="position:absolute;inset:0;opacity:0;width:100%"></label></div>`}
     <div class="media" id="mediaList">${items.length ? items.map(([k, v]) => mediaItem(k, v)).join('') : '<p class="muted small">Nothing recorded for this day yet.</p>'}</div>`;
 }
 function mediaItem(k, v) {
-  const when = new Date(v.at).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  const when = timeOf(v.at);
   const queued = MEDIAQ.some(q => q.path === v.path && q.op === 'put');
-  return `<div class="media-item" data-media="${esc(v.path)}">${v.kind === 'photo' ? `<img alt="Photo" data-src="${esc(v.path)}">` : ''}
-    <div class="mi-body">${v.kind === 'audio' ? `<audio controls preload="none" data-src="${esc(v.path)}"></audio>` : ''}<div class="tiny muted">${esc(personName(v.by) || '')} ${esc(when)}${v.dur ? ` · ${Math.round(v.dur)}s` : ''} · ${queued ? 'on phone' : 'synced'}</div></div>
+  return `<div class="media-item ${v.kind}" data-media="${esc(v.path)}">${v.kind === 'photo' ? playerFor(v) : ''}
+    <div class="mi-body">${v.kind !== 'photo' ? playerFor(v) : ''}${mediaNoteHtml(v)}<div class="tiny muted">${esc(personName(v.by) || '')} ${esc(when)}${v.dur ? ` · ${Math.round(v.dur)}s` : ''} · ${queued ? 'on phone' : 'synced'}</div>
+    <button class="btn sm" type="button" data-act="mediaNote" data-key="${esc(k)}">${svg('edit')} ${v.tag || v.note ? 'Edit note' : 'Add note'}</button></div>
     <button class="icon-btn" type="button" data-act="mediaDel" data-key="${esc(k)}" aria-label="Delete">${svg('trash')}</button></div>`;
 }
 async function hydrateMedia(root = document) {
   for (const el of $$('[data-src]', root)) {
     if (el.dataset.loaded) continue; el.dataset.loaded = '1';
     const path = el.dataset.src;
-    const load = async () => {
-      let rec = await DB.get(path, 'blobs');
-      if (!rec && L.conn && navigator.onLine) { try { const buf = await gh(`${repoPath()}/contents/${encPath(path)}?ref=${encodeURIComponent(L.conn.branch || 'main')}`, {raw: true}); rec = {data: buf, mime: path.endsWith('.jpg') ? 'image/jpeg' : path.endsWith('.webm') ? 'audio/webm' : 'audio/mp4'}; await DB.set(path, rec, 'blobs'); } catch (e) { return; } }
-      if (!rec) return; el.src = URL.createObjectURL(new Blob([rec.data], {type: rec.mime}));
-    };
-    if (el.tagName === 'AUDIO') el.addEventListener('play', function once() { if (!el.src) { el.removeEventListener('play', once); load().then(() => el.play().catch(() => {})); } }, {once: false}); else load();
-    if (el.tagName === 'AUDIO') { const rec = await DB.get(path, 'blobs'); if (rec) el.src = URL.createObjectURL(new Blob([rec.data], {type: rec.mime})); }
+    const guess = el.dataset.mime || (path.endsWith('.jpg') ? 'image/jpeg' : path.endsWith('.mp4') || path.endsWith('.mov') ? 'video/mp4' : path.endsWith('.webm') ? 'audio/webm' : 'audio/mp4');
+    const show = rec => { el.src = URL.createObjectURL(new Blob([rec.data], {type: rec.mime || guess})); };
+    const fetchIt = async () => { if (!L.conn?.token || !navigator.onLine) return null; try { const buf = await gh(`${repoPath()}/contents/${encPath(path)}?ref=${encodeURIComponent(L.conn.branch || 'main')}`, {raw: true}); const rec = {data: buf, mime: guess}; await DB.set(path, rec, 'blobs'); return rec; } catch (e) { return null; } };
+    const local = await DB.get(path, 'blobs');
+    if (local) { show(local); continue; }
+    if (el.tagName === 'IMG') { const r = await fetchIt(); if (r) show(r); continue; }
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn sm'; b.textContent = navigator.onLine ? 'Download to play' : 'Not on this phone yet (offline)';
+    el.hidden = true; el.after(b);
+    b.addEventListener('click', async () => { b.textContent = 'Downloading…'; b.disabled = true; const r = await fetchIt(); if (r) { show(r); el.hidden = false; b.remove(); } else { b.textContent = 'Could not download. Try again online.'; b.disabled = false; } });
   }
 }
 function renderSummary() {
@@ -555,10 +574,17 @@ function viewPlan() {
 }
 
 /* ---------------- Track ---------------- */
+const TRACK_SEGS = [['journal', 'Journal'], ['recap', 'Recap'], ['balance', 'Balance'], ['sleep', 'Sleep'], ['words', 'Words'], ['shelf', 'Shelf'], ['tasks', 'Tasks'], ['checklists', 'Milestones'], ['budget', 'Budget']];
 function viewTrack() {
-  const segs = [['journal', 'Journal'], ['tasks', 'Tasks'], ['checklists', 'Milestones'], ['budget', 'Budget']].filter(([id]) => id === 'journal' || id === 'tasks' || (id === 'checklists' ? (C().checklists || []).length : C().budget));
-  const body = {journal: viewJournal, tasks: viewTasks, checklists: viewChecklists, budget: viewBudget}[UI.trackSeg] || viewJournal;
-  return `<h2 class="h2">Track</h2><div class="seg" role="group" aria-label="Track sections">${segs.map(([id, n]) => `<button type="button" data-act="seg" data-seg="${id}" aria-pressed="${UI.trackSeg === id}">${n}</button>`).join('')}</div>${body()}`;
+  const has = {checklists: (C().checklists || []).length, budget: !!C().budget, words: !!C().words, sleep: !!C().sleep, shelf: !!C().shelf};
+  const segs = TRACK_SEGS.filter(([id]) => has[id] === undefined || has[id]);
+  const body = {journal: viewJournal, recap: viewRecap, balance: viewBalance, sleep: viewSleep, words: viewWords, shelf: viewShelf, tasks: viewTasks, checklists: viewChecklists, budget: viewBudget}[UI.trackSeg] || viewJournal;
+  return `<h2 class="h2">Track</h2><div class="segscroll" role="group" aria-label="Track sections">${segs.map(([id, n]) => `<button type="button" data-act="seg" data-seg="${id}" aria-pressed="${UI.trackSeg === id}">${n}</button>`).join('')}</div>${body()}`;
+}
+function viewShelf() {
+  const items = shelfItems();
+  return `<section class="card"><div><h3 class="h3">${esc(C().shelf?.title || 'Shelf')}</h3>${C().shelf?.sub ? `<p class="small muted">${esc(C().shelf.sub)}</p>` : ''}</div>${shelfAddHtml()}</section>
+    ${items.length ? items.map(it => `<section class="card">${shelfItemHtml(it, true)}</section>`).join('') : '<div class="card empty">Nothing on the shelf yet.</div>'}`;
 }
 function viewJournal() {
   const days = {};
@@ -568,7 +594,7 @@ function viewJournal() {
   }
   const list = Object.keys(days).sort().reverse();
   if (!list.length) return `<div class="card empty">Nothing logged yet. Start with the Today tab.</div>`;
-  return list.slice(0, 120).map(day => { const x = days[day]; const d = parseDay(day); return `<button class="daycard" type="button" data-act="openDay" data-day="${day}">
+  return onThisDay() + list.slice(0, 120).map(day => { const x = days[day]; const d = parseDay(day); return `<button class="daycard" type="button" data-act="openDay" data-day="${day}">
     <span class="row nowrap"><b class="grow">${esc(dayLabel(d))} ${d.getFullYear()}</b>${x.mood ? `<span style="font-size:1.3rem">${esc(x.mood)}</span>` : ''}${x.done ? '<span class="chip" style="background:var(--good);color:#fff">Done</span>' : ''}</span>
     <span class="small muted">${x.ticks} ticked · ${x.media} recording${x.media === 1 ? '' : 's'}</span>${x.notes[0] ? `<span class="small">${esc(x.notes[0].slice(0, 140))}${x.notes[0].length > 140 ? '…' : ''}</span>` : ''}</button>`; }).join('');
 }
@@ -582,9 +608,13 @@ function viewTasks() {
   return (periods + groups) || `<div class="card empty">No tasks in the content file.</div>`;
 }
 function viewChecklists() {
-  return (C().checklists || []).map(g => { const n = g.items.filter(i => getRec(P.track, `cl|${i.id}`)).length;
-    return `<section class="card"><div class="row nowrap"><div class="grow"><h3 class="h3">${esc(g.title)}</h3>${g.sub ? `<span class="small muted">${esc(g.sub)}</span>` : ''}</div><span class="money">${n}/${g.items.length}</span></div><div class="bar"><span style="width:${g.items.length ? (n / g.items.length * 100) : 0}%"></span></div>
-      <ul class="list">${g.items.map(i => checkRow(`cl|${i.id}`, P.track, i.text, null, i.tag)).join('')}</ul></section>`; }).join('');
+  const {am, now, flagged} = msState(); const groups = [...(C().checklists || [])];
+  if (now) groups.sort((a, b) => (b === now) - (a === now));
+  return `<section class="card flat"><div class="row nowrap"><span class="grow small">${am != null ? `${esc(C().counter?.label || 'Age')}: ${esc(counterText(new Date()))}. ${now ? `Showing <b>${esc(now.title)}</b> first.` : ''}` : ''}</span><button class="btn sm primary" type="button" data-act="msSummary">Summary</button></div>${C().milestonesInfo?.note ? `<p class="tiny muted">${esc(C().milestonesInfo.note)}</p>` : ''}</section>` +
+  groups.map(g => { const n = g.items.filter(i => getRec(P.track, `cl|${i.id}`)).length; const fl = flagged(g);
+    return `<section class="card ${g === now ? 'nowcard' : ''}"><div class="row nowrap"><div class="grow">${g === now ? '<span class="nowtag">Now</span> ' : ''}<h3 class="h3" style="display:inline">${esc(g.title)}</h3>${g.sub ? `<div class="small muted">${esc(g.sub)}</div>` : ''}</div><span class="money">${n}/${g.items.length}</span></div><div class="bar"><span style="width:${g.items.length ? (n / g.items.length * 100) : 0}%"></span></div>
+      ${fl && n < g.items.length ? `<div class="flagnote">${svg('flag')}<span>${esc(msFlagText())}</span></div>` : ''}
+      <ul class="list">${g.items.map(i => checkRow(`cl|${i.id}`, P.track, `${fl && !getRec(P.track, `cl|${i.id}`) ? '⚑ ' : ''}${i.text}`, null, i.tag)).join('')}</ul></section>`; }).join('');
 }
 function budgetConf() {
   const b = C().budget || {}; const cats = (b.categories || []).map(c => ({...c, amount: shared(`budget.cat.${c.id}`) ?? c.amount}));
@@ -656,16 +686,20 @@ function viewSettings() {
     <div class="setrow"><div class="grow"><b>Ask before deleting</b></div>${sw('toggleLocal', L.confirmDeletes, 'Ask before deleting', 'data-k="confirmDeletes"')}</div>
   </div></div>
   <div class="group"><p class="eyebrow">Daily flow (shared)</p><div class="setlist">
-    ${steps.map((s, i) => `<div class="setrow"><div class="grow"><b>${esc(tpl(shortTitle(s), ctxFor(new Date())))}</b><small>${esc(s.kind)}${s.when ? `${s.when.weekdays ? ` · only ${s.when.weekdays.map(w => WD[w].slice(0, 3)).join(', ')}` : ''}${s.when.monthDays ? ` · days ${s.when.monthDays.join('–')} of month` : ''}` : ''}${s.kind === 'period' ? ' · only when active' : ''}</small>
+    ${steps.map((s, i) => `<div class="setrow"><div class="grow"><b>${esc(tpl(shortTitle(s), ctxFor(new Date())))}</b><small>${s.when ? `${s.when.weekdays ? ` · only ${s.when.weekdays.map(w => WD[w].slice(0, 3)).join(', ')}` : ''}${s.when.monthDays ? ` · days ${s.when.monthDays.join('–')} of month` : ''}`.replace(/^ · /, '') : 'Every day'}${s.kind === 'period' ? ' · only when active' : ''}</small>
       ${s.when ? `<label class="tiny row" style="margin-top:4px;gap:6px"><input type="checkbox" data-act="always" data-id="${esc(s.id)}" ${shared(`flow.always.${s.id}`) ? 'checked' : ''} style="width:18px;height:18px;min-height:0"> Show every day</label>` : ''}</div>
-      <div class="order-btns"><button class="icon-btn" type="button" data-act="flowMove" data-id="${esc(s.id)}" data-n="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${svg('up')}</button><button class="icon-btn" type="button" data-act="flowMove" data-id="${esc(s.id)}" data-n="1" ${i === steps.length - 1 ? 'disabled' : ''} aria-label="Move down">${svg('down')}</button></div>
-      ${sw('flowToggle', !off.has(s.id), `Show ${s.title}`, `data-id="${esc(s.id)}"`)}</div>`).join('')}
+      <span class="ctl"><span class="order-btns"><button class="icon-btn" type="button" data-act="flowMove" data-id="${esc(s.id)}" data-n="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${svg('up')}</button><button class="icon-btn" type="button" data-act="flowMove" data-id="${esc(s.id)}" data-n="1" ${i === steps.length - 1 ? 'disabled' : ''} aria-label="Move down">${svg('down')}</button></span>
+      ${sw('flowToggle', !off.has(s.id), `Show ${s.title}`, `data-id="${esc(s.id)}"`)}</span></div>`).join('')}
     <button class="setrow" type="button" data-act="flowReset"><span class="grow"><b>Reset order and switches</b></span></button>
   </div></div>
   ${C().budget ? `<div class="group"><p class="eyebrow">Budget (shared)</p><div class="setlist">
     <div class="setrow"><div class="grow"><b>Monthly total</b></div><input type="number" inputmode="decimal" style="width:120px" data-shared="budget.monthly" value="${esc(conf.monthly)}"></div>
     ${conf.cats.map(c => `<div class="setrow"><div class="grow"><b>${esc(c.name)}</b></div><input type="number" inputmode="decimal" style="width:120px" data-shared="budget.cat.${esc(c.id)}" value="${esc(c.amount)}"></div>`).join('')}
     <div class="setrow"><div class="grow"><b>Currency label</b></div><input type="text" style="width:120px" data-shared="budget.currency" value="${esc(conf.currency)}"></div>
+  </div></div>` : ''}
+  ${(C().reminders || []).length ? `<div class="group"><p class="eyebrow">Reminders</p><div class="setlist">
+    ${remList().map(r => `<div class="setrow"><div class="grow"><b>${esc(r.title)}</b><small>${esc(r.when || '')}</small></div><input type="time" style="width:112px" data-remtime="${esc(r.id)}" value="${esc(r.time)}" aria-label="Time for ${esc(r.title)}">${sw('remToggle', r.on, r.title, `data-id="${esc(r.id)}"`)}</div>`).join('')}
+    <button class="setrow" type="button" data-act="ics"><span class="grow"><b>Add these to my calendar</b><small>Phones can't get app alerts without a server, so this makes calendar alerts instead. Download again after changes.</small></span><span class="chev"></span></button>
   </div></div>` : ''}
   <div class="group"><p class="eyebrow">Recordings</p><div class="setlist">
     <div class="setrow"><div class="grow"><b>Longest voice note</b></div>${miniSeg('setAudioMax', L.audioMax, [[2, '2m'], [5, '5m'], [10, '10m'], [30, '30m']])}</div>
@@ -674,11 +708,12 @@ function viewSettings() {
   <div class="group"><p class="eyebrow">Content</p><div class="setlist">
     <button class="setrow" type="button" data-act="addIdea"><span class="grow"><b>My own activity ideas</b><small>${entries(P.custom, 'idea|').length} added</small></span><span class="chev"></span></button>
     <button class="setrow" type="button" data-act="reloadContent"><span class="grow"><b>Reload content from repo</b><small>${esc(conn.contentPath || CONTENT_DEFAULT)}</small></span><span class="chev"></span></button>
-    <button class="setrow" type="button" data-act="exportData"><span class="grow"><b>Download a backup</b><small>All data from this phone as one file</small></span><span class="chev"></span></button>
+    <button class="setrow" type="button" data-act="exportData"><span class="grow"><b>Download a backup</b><small>All data from this phone as one file. Last: ${L.lastBackup ? esc(ago(L.lastBackup)) : 'never'}. A reminder shows monthly.</small></span><span class="chev"></span></button>
   </div></div>
   <div class="group"><p class="eyebrow">Connection</p><div class="setlist">
     <div class="setrow"><div class="grow"><b>Repo</b><small>${esc(conn.owner)}/${esc(conn.repo)} · ${esc(conn.branch || 'main')}</small></div></div>
     <div class="setrow"><div class="grow"><b>Token</b><small>${esc(tok)} · stored only on this phone</small></div></div>
+    <div class="setrow"><div class="grow"><b>Token ends on</b><small>${conn.expires ? `${esc(dayLabel(parseDay(conn.expires)))} ${parseDay(conn.expires).getFullYear()}. A reminder shows 30 days before.` : 'Enter the date GitHub showed, so the app can remind you'}</small></div><input type="date" style="width:150px" data-setexp value="${esc(conn.expires || '')}" aria-label="Token end date"></div>
     <button class="setrow" type="button" data-act="testConn"><span class="grow"><b>Test connection</b></span><span class="chev"></span></button>
     <button class="setrow" type="button" data-act="changeToken"><span class="grow"><b>Change token or repo</b></span><span class="chev"></span></button>
     <button class="setrow" type="button" data-act="lock"><span class="grow"><b>Lock app</b><small>Removes the token from this phone. Data stays.</small></span><span class="chev"></span></button>
@@ -709,7 +744,8 @@ function fillSyncSheet() {
 }
 
 /* ---------------- media capture ---------------- */
-async function recStart() {
+async function recStart(el) {
+  const target = el?.dataset?.target || 'day';
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') return toast('Recording is not supported in this browser');
   let stream; try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); } catch (e) { return toast('Microphone permission was not given'); }
   const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/aac'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
@@ -719,16 +755,16 @@ async function recStart() {
   mr.onstop = async () => {
     stream.getTracks().forEach(t => t.stop()); clearInterval(UI.rec?.timer); UI.rec = null;
     const mime = (mr.mimeType || type || 'audio/mp4').split(';')[0]; const blob = new Blob(chunks, {type: mime});
-    if (blob.size) await saveMedia(day, 'audio', blob, mime, (Date.now() - started) / 1000);
+    if (blob.size) { if (target === 'shelf') await saveShelf(blob, mime, (Date.now() - started) / 1000); else await saveMedia(day, 'audio', blob, mime, (Date.now() - started) / 1000); }
     render();
   };
   mr.start(1000);
-  UI.rec = {mr, started, timer: setInterval(() => { const s = Math.floor((Date.now() - started) / 1000); const t = $('#recTime'); if (t) t.textContent = `${Math.floor(s / 60)}:${pad(s % 60)}`; if (s >= L.audioMax * 60) mr.stop(); }, 250)};
+  UI.rec = {mr, started, target, timer: setInterval(() => { const s = Math.floor((Date.now() - started) / 1000); const t = $('#recTime'); if (t) t.textContent = `${Math.floor(s / 60)}:${pad(s % 60)}`; if (s >= L.audioMax * 60) mr.stop(); }, 250)};
   render();
 }
 async function saveMedia(day, kind, blob, mime, dur) {
   const id = uid(); const ext = mime.includes('jpeg') ? 'jpg' : mime.includes('webm') ? 'webm' : 'm4a';
-  const path = `recordings/${day.slice(0, 7)}/${day}-${id}.${ext}`;
+  const path = `recordings/${day.slice(0, 7)}/${day}-${id}.${extOf(mime)}`;
   await DB.set(path, {data: await blob.arrayBuffer(), mime}, 'blobs');
   MEDIAQ.push({id: uid(), op: 'put', path}); await persistQueues();
   await put(P.log(parseDay(day)), `${day}|media|${id}`, {path, kind, mime, dur: dur || 0, size: blob.size, at: Date.now(), by: L.me});
@@ -742,6 +778,271 @@ async function savePhoto(file) {
     const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.82));
     await saveMedia(dk(), 'photo', blob, 'image/jpeg'); render(); toast('Photo saved on phone');
   } catch (e) { toast('Could not read that photo'); }
+}
+
+
+/* ---------------- research features ---------------- */
+const P2 = {shelf: 'data/shelf.json', review: 'data/review.json', words: 'data/words.json', sleep: 'data/sleep.json'};
+function ageMonths(d = new Date()) { const c = C().counter; if (!c?.from) return null; const b = parseDay(c.from); let m = (d.getFullYear() - b.getFullYear()) * 12 + d.getMonth() - b.getMonth(); if (d.getDate() < b.getDate()) m--; return m; }
+const timeOf = t => new Date(t).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+const extOf = mime => mime.includes('jpeg') ? 'jpg' : mime.includes('png') ? 'png' : mime.startsWith('video/') ? (mime.includes('webm') ? 'webm' : mime.includes('quicktime') ? 'mov' : 'mp4') : mime.includes('webm') ? 'webm' : 'm4a';
+const tagSelect = (name, cur) => `<select name="${name}"><option value="">No area</option>${Object.keys(C().tags || {}).map(t => `<option value="${esc(t)}" ${cur === t ? 'selected' : ''}>${esc(tagOf(t).name)}</option>`).join('')}</select>`;
+function playerFor(v) {
+  const mime = esc(v.mime || '');
+  if (v.kind === 'photo') return `<img alt="Photo" data-src="${esc(v.path)}" data-mime="${mime}">`;
+  if (v.kind === 'video') return `<video controls playsinline preload="metadata" data-src="${esc(v.path)}" data-mime="${mime}"></video>`;
+  return `<audio controls preload="none" data-src="${esc(v.path)}" data-mime="${mime}"></audio>`;
+}
+
+/* 1. media notes */
+const mediaFields = () => C().media?.fields || [{id: 'shows', label: 'What it shows'}, {id: 'next', label: 'Next idea'}];
+function mediaNoteHtml(v) {
+  const f = mediaFields().filter(x => v.note?.[x.id]);
+  if (!v.tag && !f.length) return '';
+  return `<div class="mnote">${v.tag ? chip(v.tag) : ''}${f.map(x => `<div class="small"><b>${esc(x.label)}:</b> ${esc(v.note[x.id])}</div>`).join('')}</div>`;
+}
+function openMediaNote(key) {
+  const path = P.log(parseDay(key.slice(0, 10))); const v = getRec(path, key); if (!v) return;
+  openSheet('Add a note', `<form class="card" data-form="mnote" data-key="${esc(key)}">
+    <label class="field">${esc(C().media?.tagLabel || 'Area')}${tagSelect('tag', v.tag)}</label>
+    ${mediaFields().map(x => `<label class="field">${esc(x.label)}${x.hint ? `<small>${esc(x.hint)}</small>` : ''}<textarea name="${esc(x.id)}" rows="2">${esc(v.note?.[x.id] || '')}</textarea></label>`).join('')}
+    <button class="btn primary block" type="submit">Save note</button></form>`, 'mnote');
+}
+
+/* 2. milestones by age */
+function msState() {
+  const am = ageMonths(); const groups = C().checklists || [];
+  const aged = groups.filter(g => g.age != null);
+  const now = am == null ? null : aged.find(g => g.age >= am) || null;
+  const flagged = g => am != null && g.age != null && g.age < am;
+  return {am, now, flagged};
+}
+function msFlagText() { return C().milestonesInfo?.flagText || 'Past this age and not ticked yet. Worth raising at the next check-up.'; }
+function openMsSummary() {
+  const {am, flagged} = msState(); const today = new Date();
+  const rows = (C().checklists || []).map(g => {
+    const done = g.items.filter(i => getRec(P.track, `cl|${i.id}`)); const not = g.items.filter(i => !getRec(P.track, `cl|${i.id}`));
+    return `<section class="card print-block"><h3 class="h3">${esc(g.title)}${g.sub ? ` <span class="small muted">(${esc(g.sub)})</span>` : ''}</h3>
+      ${done.length ? `<div><p class="blk-title">Doing (${done.length})</p><ul class="bullets">${done.map(i => `<li>${esc(i.text)} <span class="tiny muted">${esc(String(getRec(P.track, `cl|${i.id}`)).length === 10 ? getRec(P.track, `cl|${i.id}`) : '')}</span></li>`).join('')}</ul></div>` : ''}
+      ${not.length ? `<div><p class="blk-title">${flagged(g) ? '⚑ Not yet, past this age' : 'Not yet'} (${not.length})</p><ul class="bullets">${not.map(i => `<li>${esc(i.text)}</li>`).join('')}</ul></div>` : ''}</section>`;
+  }).join('');
+  const notes = C().milestonesInfo?.note ? `<p class="small muted">${esc(C().milestonesInfo.note)}</p>` : '';
+  openSheet('Milestone summary', `<div class="row no-print"><button class="btn primary" type="button" data-act="printSheet">Print or save as PDF</button><button class="btn" type="button" data-act="shareMs">Share as text</button></div>
+    <div class="card print-block"><b>${esc(C().title || '')}</b><span class="small">${esc(dayLabel(today))} ${today.getFullYear()}${am != null ? ` · ${esc(C().counter?.label || 'Age')} ${esc(counterText(today))}` : ''}</span>${notes}</div>${rows}`, 'ms');
+}
+function msText() {
+  const t = new Date(); let out = `${C().title || ''} milestones, ${dayLabel(t)} ${t.getFullYear()} (${counterText(t)})\n`; const {flagged} = msState();
+  for (const g of C().checklists || []) { out += `\n${g.title}\n`; for (const i of g.items) { const d = getRec(P.track, `cl|${i.id}`); out += `${d ? '✓' : flagged(g) ? '⚑' : '○'} ${i.text}\n`; } }
+  return out;
+}
+
+/* 3. shelf */
+const shelfItems = () => entries(P2.shelf, 'sh|').sort((a, b) => b[1].at - a[1].at);
+const playsOf = id => entries(P2.shelf, `pl|${id}|`).map(([k]) => k.split('|')[2]).sort();
+function shelfPick(day) {
+  const items = shelfItems(); if (!items.length) return null;
+  const today = items.find(([k]) => getRec(P2.shelf, `pl|${k.slice(3)}|${day}`)); if (today) return today;
+  return [...items].sort((a, b) => (playsOf(a[0].slice(3)).pop() || '') .localeCompare(playsOf(b[0].slice(3)).pop() || '') || a[1].at - b[1].at)[0];
+}
+function shelfItemHtml([k, v], full) {
+  const id = k.slice(3); const plays = playsOf(id); const last = plays[plays.length - 1];
+  const queued = MEDIAQ.some(q => q.path === v.path && q.op === 'put');
+  return `<div class="shelf-item"><div class="row nowrap"><b class="grow">${esc(v.title || 'Recording')}</b>${full ? `<button class="icon-btn" type="button" data-act="shelfRename" data-key="${esc(k)}" aria-label="Rename">${svg('edit')}</button><button class="icon-btn" type="button" data-act="shelfDel" data-key="${esc(k)}" aria-label="Delete">${svg('trash')}</button>` : ''}</div>
+    ${playerFor(v)}<div class="tiny muted">${esc(personName(v.by))} · ${esc(dayLabel(new Date(v.at)))} · played ${plays.length}×${last ? `, last ${esc(dayLabel(parseDay(last)))}` : ''} · ${queued ? 'on phone' : 'synced'}</div></div>`;
+}
+function renderShelfStep(s) {
+  const pick = shelfPick(dk()); const played = pick && getRec(P2.shelf, `pl|${pick[0].slice(3)}|${dk()}`);
+  return `${pick ? `<div class="chosen ${played ? 'isdone' : ''}"><span class="eyebrow">${played ? 'Played today' : 'Tonight’s pick'}</span>${shelfItemHtml(pick)}
+      <button class="btn ${played ? '' : 'primary'} donebtn" type="button" data-act="shelfPlayed" data-id="${esc(pick[0].slice(3))}">${played ? 'Undo' : `${svg('check')} Played it`}</button></div>`
+    : `<p class="muted">${esc(s.empty || 'Nothing on the shelf yet. Record something to add one.')}</p>`}
+    ${shelfAddHtml()}<p class="tiny muted">${shelfItems().length} on the shelf. Manage them in Track › Shelf.</p>`;
+}
+function shelfAddHtml() {
+  return UI.rec?.target === 'shelf' ? `<div class="rec-live"><span class="rdot"></span><span class="time" id="recTime">0:00</span><button class="btn primary" type="button" data-act="recStop">${svg('stop')} Stop</button></div>`
+    : `<div class="row nowrap"><button class="btn grow" type="button" data-act="recStart" data-target="shelf">${svg('mic')} Record</button><label class="btn grow" style="position:relative">${svg('video')} Add video<input type="file" accept="video/*,audio/*" data-shelf-file style="position:absolute;inset:0;opacity:0;width:100%"></label></div>`;
+}
+async function saveShelf(blob, mime, dur, title) {
+  if (blob.size > 60e6) return toast('That file is too big (over 60 MB). Try a shorter clip.');
+  const id = uid(); const path = `recordings/shelf/${id}.${extOf(mime)}`;
+  await DB.set(path, {data: await blob.arrayBuffer(), mime}, 'blobs');
+  MEDIAQ.push({id: uid(), op: 'put', path}); await persistQueues();
+  await put(P2.shelf, `sh|${id}`, {path, kind: mime.startsWith('video/') ? 'video' : 'audio', mime, title: title || `${personName(L.me) || 'Recording'}, ${dayLabel(new Date())}`, dur: dur || 0, size: blob.size, at: Date.now(), by: L.me});
+  toast('Saved to the shelf');
+}
+
+/* 4. spaced review */
+function reviewState(id, v, d) {
+  const iv = v.intervals || [1, 2, 4, 7, 14]; const done = entries(P2.review, `rd|${id}|`).map(([k]) => k.split('|')[2]);
+  for (let i = 0; i < iv.length; i++) { const due = ymd(addDays(parseDay(v.start), iv[i])); if (done.some(x => x >= due)) continue; return {due, n: i + 1, of: iv.length, dueNow: due <= ymd(d), doneToday: done.includes(ymd(d))}; }
+  return {finished: true, doneToday: done.includes(ymd(d))};
+}
+function renderReview(s) {
+  const d = UI.day; const items = entries(P2.review, 'rv|').map(([k, v]) => [k.slice(3), v, reviewState(k.slice(3), {...v, intervals: v.intervals || s.intervals}, d)]);
+  const due = items.filter(x => x[2].dueNow || x[2].doneToday); const later = items.filter(x => !x[2].finished && !x[2].dueNow && !x[2].doneToday); const fin = items.filter(x => x[2].finished && !x[2].doneToday);
+  return `${due.length ? `<ul class="list">${due.map(([id, v, st]) => `<li><button class="check-row" type="button" role="checkbox" aria-checked="${!!st.doneToday}" data-act="reviewDone" data-id="${esc(id)}"><span class="tick">${svg('check')}</span><span class="li-body"><span class="t">${esc(v.text)}</span><span class="s">${st.finished ? 'Last review done' : `Review ${st.n} of ${st.of}`}</span></span></button></li>`).join('')}</ul>` : `<p class="muted">Nothing to review today.</p>`}
+    <form class="row nowrap" data-form="review"><input type="text" name="text" list="reviewList" placeholder="She learned something new? Add it" aria-label="New item"><button class="btn sm" type="submit">Add</button></form>
+    <datalist id="reviewList">${(s.suggest || []).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    ${later.length ? `<details><summary class="small muted">Coming up (${later.length})</summary><ul class="list" style="margin-top:6px">${later.map(([id, v, st]) => `<li><span class="li-body"><span class="t">${esc(v.text)}</span><span class="s">Next: ${esc(dayLabel(parseDay(st.due)))}</span></span><button class="icon-btn" type="button" data-act="reviewDel" data-id="${esc(id)}" aria-label="Remove">${svg('trash')}</button></li>`).join('')}</ul></details>` : ''}
+    ${fin.length ? `<p class="tiny muted">Learned for good: ${fin.map(x => esc(x[1].text)).join(', ')}</p>` : ''}`;
+}
+function reviewStatus(s) { const items = entries(P2.review, 'rv|').map(([k, v]) => reviewState(k.slice(3), {...v, intervals: v.intervals || s.intervals}, UI.day)); const due = items.filter(x => x.dueNow || x.doneToday); if (!due.length) return ''; return due.every(x => x.doneToday) ? 'done' : due.some(x => x.doneToday) ? 'partial' : ''; }
+
+/* 5. counters + 10. sleep */
+function sleepEntries() { return entries(P2.sleep, 'sl|').sort((a, b) => (b[1].start || '').localeCompare(a[1].start || '')); }
+const hrs = (a, b) => Math.max(0, (new Date(b) - new Date(a)) / 36e5);
+function sleepFor(day) { return sleepEntries().filter(([, v]) => v.end && v.end.slice(0, 10) === day).reduce((t, [, v]) => t + hrs(v.start, v.end), 0); }
+function sleepTarget(d = new Date()) { const am = ageMonths(d); const bands = C().sleep?.targets || []; return bands.find(b => am == null || b.toMonths == null || am <= b.toMonths) || null; }
+const openSleep = () => sleepEntries().find(([, v]) => !v.end);
+const fmtH = h => `${Math.floor(h)}h ${pad(Math.round((h % 1) * 60))}m`;
+function renderCounters(s) {
+  return `<div class="counters">${(s.counters || []).map(c => {
+    if (c.source === 'sleep') { const h = sleepFor(dk()); const t = sleepTarget(UI.day); const ok = t && h >= t.min && h <= t.max; const op = openSleep();
+      return `<div class="counter"><div class="row nowrap"><b class="grow">${esc(c.label)}</b><span class="cval ${h ? (ok ? 'good' : 'warn') : ''}">${h ? fmtH(h) : '–'}</span></div>
+        <div class="tiny muted">${t ? `Aim: ${t.min} to ${t.max} hours, naps included` : ''}${c.note ? ` · ${esc(c.note)}` : ''}</div>
+        <div class="row">${op ? `<button class="btn sm primary" type="button" data-act="sleepWake">Awake now (asleep since ${esc(timeOf(op[1].start))})</button>` : `<button class="btn sm" type="button" data-act="sleepStart" data-kind="nap">Nap starts now</button><button class="btn sm" type="button" data-act="sleepStart" data-kind="night">Bedtime now</button>`}<button class="btn sm" type="button" data-act="sleepAdd">Add times</button></div></div>`; }
+    const v = +logGet('counter', c.id) || 0; const max = c.max != null; const goal = max ? c.max : c.min || 0;
+    const ok = max ? v <= c.max : v >= goal; const pct = Math.min(100, goal ? v / goal * 100 : 0);
+    return `<div class="counter"><div class="row nowrap"><b class="grow">${esc(c.label)}</b><span class="cval ${v ? (ok ? 'good' : 'warn') : ''}">${v} ${esc(c.unit || '')}</span></div>
+      <div class="bar ${max && v > c.max ? 'over' : ''}"><span style="width:${pct}%;${ok && !max ? 'background:var(--good)' : ''}"></span></div>
+      <div class="tiny muted">${max ? `Up to ${c.max} ${esc(c.unit || '')}` : `Aim: ${goal} ${esc(c.unit || '')}`}${c.note ? ` · ${esc(c.note)}` : ''}</div>
+      <div class="row"><button class="btn sm" type="button" data-act="count" data-id="${esc(c.id)}" data-n="${-(c.steps || [15])[0]}" ${v ? '' : 'disabled'} aria-label="Less">−${(c.steps || [15])[0]}</button>${(c.steps || [15]).map(n => `<button class="btn sm soft" type="button" data-act="count" data-id="${esc(c.id)}" data-n="${n}">+${n}</button>`).join('')}</div></div>`;
+  }).join('')}</div>`;
+}
+function countersStatus(s) { return (s.counters || []).some(c => c.source === 'sleep' ? sleepFor(dk()) : +logGet('counter', c.id)) ? 'done' : ''; }
+function openSleepSheet(key) {
+  const v = key ? getRec(P2.sleep, key) : null; const now = new Date(); const local = d => `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  openSheet(key ? 'Edit sleep' : 'Add sleep', `<form class="card" data-form="sleep" data-key="${esc(key || '')}">
+    <div class="mini-seg" role="radiogroup" style="align-self:flex-start"><label class="tiny"><input type="radio" name="kind" value="night" ${v?.kind !== 'nap' ? 'checked' : ''}> Night</label><label class="tiny" style="margin-left:12px"><input type="radio" name="kind" value="nap" ${v?.kind === 'nap' ? 'checked' : ''}> Nap</label></div>
+    <label class="field">Fell asleep<input type="datetime-local" name="start" value="${esc(v?.start || local(addDays(now, 0)))}" required></label>
+    <label class="field">Woke up<input type="datetime-local" name="end" value="${esc(v?.end || local(now))}"></label>
+    <button class="btn primary block" type="submit">Save</button></form>`, 'sleep');
+}
+function viewSleep() {
+  const op = openSleep(); const t = sleepTarget();
+  const days = Array.from({length: 14}, (_, i) => ymd(addDays(new Date(), -i)));
+  const list = sleepEntries().slice(0, 40);
+  return `<section class="card"><div class="row nowrap"><h3 class="h3 grow">Sleep and naps</h3>${t ? `<span class="tiny muted">Aim ${t.min}–${t.max} h</span>` : ''}</div>
+      <div class="row">${op ? `<button class="btn primary" type="button" data-act="sleepWake">Awake now</button><span class="small muted">Asleep since ${esc(timeOf(op[1].start))}</span>` : `<button class="btn" type="button" data-act="sleepStart" data-kind="nap">Nap starts now</button><button class="btn" type="button" data-act="sleepStart" data-kind="night">Bedtime now</button>`}<button class="btn soft" type="button" data-act="sleepAdd">${svg('plus')} Add</button></div></section>
+    <section class="card"><span class="eyebrow">Last 14 days</span><div class="sleepbars">${days.map(d => { const h = sleepFor(d); const ok = t && h >= t.min && h <= t.max; return `<div><span class="tiny">${esc(dayLabel(parseDay(d)).slice(0, 6))}</span><div class="bar"><span style="width:${Math.min(100, h / 16 * 100)}%;background:${h ? (ok ? 'var(--good)' : 'var(--hi)') : 'transparent'}"></span></div><span class="tiny money">${h ? fmtH(h) : '–'}</span></div>`; }).join('')}</div></section>
+    <section class="card"><span class="eyebrow">Entries</span>${list.length ? `<ul class="list">${list.map(([k, v]) => `<li><span class="li-body"><span class="t">${v.kind === 'nap' ? 'Nap' : 'Night'} · ${esc(dayLabel(new Date(v.start)))} ${esc(timeOf(v.start))}${v.end ? ` to ${esc(timeOf(v.end))}` : ' (still asleep)'}</span><span class="s">${v.end ? fmtH(hrs(v.start, v.end)) : ''} · ${esc(personName(getMeta(P2.sleep, k)?.by))}</span></span><button class="icon-btn" type="button" data-act="sleepEdit" data-key="${esc(k)}" aria-label="Edit">${svg('edit')}</button><button class="icon-btn" type="button" data-act="sleepDel" data-key="${esc(k)}" aria-label="Delete">${svg('trash')}</button></li>`).join('')}</ul>` : '<p class="muted small">No sleep logged yet.</p>'}</section>`;
+}
+
+/* 6. weekly balance */
+function areaCounts(fromDay, toDay) {
+  const counts = {}; const add = t => { if (t && tagOf(t)) counts[t] = (counts[t] || 0) + 1; };
+  const itemTag = {}; for (const s of C().flow || []) { (s.items || []).forEach(it => { itemTag[`${s.id}|${it.id}`] = it.tag; }); }
+  for (const path in FILES) {
+    if (!path.startsWith('data/log/')) continue;
+    for (const [k, v] of entries(path)) {
+      const [day, step, item] = k.split('|'); if (day < fromDay || day > toDay) continue;
+      if (step === 'media') { add(v.tag); continue; }
+      if (item === 'pick' && v?.tag && getRec(path, `${day}|${step}|done`)) { add(v.tag); continue; }
+      if (v === true && itemTag[`${step}|${item}`]) add(itemTag[`${step}|${item}`]);
+    }
+  }
+  const rtag = (C().flow || []).find(s => s.kind === 'review')?.tag;
+  if (rtag) for (const [k] of entries(P2.review, 'rd|')) { const day = k.split('|')[2]; if (day >= fromDay && day <= toDay) add(rtag); }
+  const wtag = C().words?.tag; if (wtag) for (const [, v] of entries(P2.words, 'w|')) if (v.date >= fromDay && v.date <= toDay) add(wtag);
+  return counts;
+}
+function balanceCard(fromDay, toDay, title) {
+  const counts = areaCounts(fromDay, toDay); const tags = Object.keys(C().tags || {}); const max = Math.max(1, ...Object.values(counts));
+  const gaps = tags.filter(t => !counts[t]);
+  return `<section class="card"><div class="row nowrap"><h3 class="h3 grow">${esc(title)}</h3><span class="tiny muted">${tags.length - gaps.length} of ${tags.length} areas</span></div>
+    <div class="balance">${tags.map(t => `<div class="brow"><span class="bl">${chip(t)}</span><div class="bar"><span style="width:${(counts[t] || 0) / max * 100}%;background:${esc(tagColor(t))}"></span></div><span class="tiny money">${counts[t] || '–'}</span></div>`).join('')}</div>
+    ${gaps.length ? `<p class="small"><b>No time yet:</b> ${gaps.map(t => esc(tagOf(t).name)).join(', ')}. Tilt next week toward ${gaps.length > 2 ? 'two of these' : 'these'}.</p>` : '<p class="small">Every area got some time. Lovely balance.</p>'}</section>`;
+}
+function weekRange(d) { const x = new Date(d); const day = (x.getDay() + 6) % 7; const mon = addDays(x, -day); return [ymd(mon), ymd(addDays(mon, 6))]; }
+function viewBalance() {
+  const base = addDays(new Date(), 7 * (UI.balWeek || 0)); const [a, b] = weekRange(base);
+  return `<div class="daybar"><button class="icon-btn" type="button" data-act="balShift" data-n="-1" aria-label="Previous week">${svg('left')}</button><div class="daypick">${esc(dayLabel(parseDay(a)))} to ${esc(dayLabel(parseDay(b)))}</div><button class="icon-btn" type="button" data-act="balShift" data-n="1" aria-label="Next week" ${(UI.balWeek || 0) >= 0 ? 'disabled' : ''}>${svg('right')}</button></div>${balanceCard(a, b, 'Areas this week')}`;
+}
+
+/* 7. on this day + recap */
+function dayData(day) {
+  const d = parseDay(day); const path = P.log(d); const out = {notes: [], media: [], mood: null};
+  for (const [k, v] of entries(path, `${day}|`)) { const [, step, item] = k.split('|'); if (step === 'media') out.media.push(v); else if (item === 'mood') out.mood = v; else if (typeof v === 'string' && v.trim() && /^\d+$/.test(item)) out.notes.push(v.trim()); }
+  return out;
+}
+function onThisDay() {
+  const t = new Date(); const picks = [];
+  for (const [n, label] of [[12, 'A year ago'], [6, '6 months ago'], [3, '3 months ago'], [1, 'A month ago']]) { const d = new Date(t.getFullYear(), t.getMonth() - n, t.getDate()); if (d.getDate() !== t.getDate()) continue; const x = dayData(ymd(d)); if (x.notes.length || x.media.length) picks.push([label, ymd(d), x]); }
+  if (!picks.length) return '';
+  const [label, day, x] = picks[0];
+  return `<section class="card otd"><span class="eyebrow">On this day · ${esc(label)}</span>${x.notes[0] ? `<p>${esc(x.notes[0])}</p>` : ''}${x.media.filter(m => m.kind === 'photo').slice(0, 3).map(m => `<img class="thumb" alt="Photo" data-src="${esc(m.path)}" data-mime="image/jpeg">`).join('')}<button class="btn sm" type="button" data-act="openDay" data-day="${day}">Open that day</button></section>`;
+}
+function recapData(k) {
+  const days = {}; const path = `data/log/${k}.json`;
+  for (const [key, v] of entries(path)) { const [day, step, item] = key.split('|'); const d = days[day] || (days[day] = {}); if (step === 'day' && v) d.done = true; d.any = true; }
+  const wins = []; for (const day of Object.keys(days).sort()) { const x = dayData(day); x.notes.forEach(n => wins.push([day, n])); }
+  const media = entries(path).filter(([key]) => key.split('|')[1] === 'media').map(([, v]) => v);
+  const words = entries(P2.words, 'w|').filter(([, v]) => v.date?.startsWith(k)).map(([, v]) => v);
+  const ms = []; for (const g of C().checklists || []) for (const i of g.items) { const d = getRec(P.track, `cl|${i.id}`); if (typeof d === 'string' && d.startsWith(k)) ms.push(i.text); }
+  const learned = entries(P2.review, 'rv|').filter(([, v]) => v.start?.startsWith(k)).map(([, v]) => v.text);
+  const counts = areaCounts(`${k}-01`, `${k}-31`); const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t]) => tagOf(t).name);
+  return {days: Object.keys(days).length, done: Object.values(days).filter(d => d.done).length, wins, media, words, ms, learned, top};
+}
+function viewRecap() {
+  const k = UI.recapMonth || ym(new Date()); const r = recapData(k);
+  return `<div class="daybar"><button class="icon-btn" type="button" data-act="recapShift" data-n="-1" aria-label="Previous month">${svg('left')}</button><div class="daypick">${esc(monthLabel(k))}</div><button class="icon-btn" type="button" data-act="recapShift" data-n="1" aria-label="Next month" ${k >= ym(new Date()) ? 'disabled' : ''}>${svg('right')}</button></div>
+    <section class="card"><div class="stat"><div><b>${r.days}</b><span>days logged</span></div><div><b>${r.media.length}</b><span>photos and voice</span></div><div><b>${r.words.length}</b><span>new words</span></div></div>
+      ${r.top.length ? `<p class="small"><b>Most time on:</b> ${esc(r.top.join(', '))}</p>` : ''}
+      ${r.ms.length ? `<p class="small"><b>New milestones:</b> ${esc(r.ms.join('; '))}</p>` : ''}
+      ${r.learned.length ? `<p class="small"><b>Started learning:</b> ${esc(r.learned.join(', '))}</p>` : ''}
+      ${r.words.length ? `<p class="small"><b>Words:</b> ${esc(r.words.map(w => w.text).join(', '))}</p>` : ''}
+      <button class="btn primary" type="button" data-act="shareRecap">Send to ${esc(C().recap?.to || 'family')}</button></section>
+    ${r.wins.length ? `<section class="card"><span class="eyebrow">Moments</span><ul class="list">${r.wins.slice(0, 30).map(([d, n]) => `<li><span class="li-body"><span class="s">${esc(dayLabel(parseDay(d)))}</span><span class="t">${esc(n)}</span></span></li>`).join('')}</ul></section>` : ''}
+    ${r.media.some(m => m.kind === 'photo') ? `<section class="card"><span class="eyebrow">Photos</span><div class="thumbs">${r.media.filter(m => m.kind === 'photo').slice(0, 24).map(m => `<img class="thumb" alt="Photo" data-src="${esc(m.path)}" data-mime="image/jpeg">`).join('')}</div></section>` : ''}
+    ${!r.days ? '<div class="card empty">Nothing logged this month.</div>' : ''}`;
+}
+function recapText(k) {
+  const r = recapData(k); let t = `${C().title || ''}: ${monthLabel(k)}\n${r.days} days logged, ${r.media.length} photos and voice notes.\n`;
+  if (r.top.length) t += `Most time on: ${r.top.join(', ')}.\n`; if (r.ms.length) t += `New milestones: ${r.ms.join('; ')}.\n`; if (r.learned.length) t += `Started learning: ${r.learned.join(', ')}.\n`; if (r.words.length) t += `New words: ${r.words.map(w => w.text).join(', ')}.\n`;
+  if (r.wins.length) t += `\nMoments:\n${r.wins.slice(0, 12).map(([d, n]) => `- ${dayLabel(parseDay(d))}: ${n}`).join('\n')}\n`; return t;
+}
+async function shareText(title, text) {
+  try { if (navigator.share) { await navigator.share({title, text}); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); toast('Copied. Paste it into a message.'); } catch (e) { openSheet(title, `<textarea rows="14" readonly>${esc(text)}</textarea>`); }
+}
+
+/* 8. words */
+const langs = () => C().words?.languages || [{id: 'en', name: 'English'}];
+function wordForm(compact) { return `<form class="row" data-form="word"><input type="text" name="text" placeholder="New word" aria-label="New word" required style="flex:1 1 100%"><select name="lang" style="flex:1 1 auto;width:auto">${langs().map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')}</select><button class="btn sm" type="submit">${compact ? 'Add' : 'Add'}</button></form>`; }
+function viewWords() {
+  const all = entries(P2.words, 'w|').sort((a, b) => b[1].date.localeCompare(a[1].date));
+  const byLang = l => all.filter(([, v]) => v.lang === l).length;
+  const months = {}; all.forEach(([k, v]) => { (months[v.date.slice(0, 7)] ||= []).push([k, v]); });
+  return `<section class="card"><div class="stat">${langs().map(l => `<div><b>${byLang(l.id)}</b><span>${esc(l.name)}</span></div>`).join('')}</div>${wordForm()}</section>
+    ${Object.keys(months).map(m => `<section class="card"><div class="row nowrap"><h3 class="h3 grow">${esc(monthLabel(m))}</h3><span class="tiny muted">${months[m].length} new</span></div><div class="wordlist">${months[m].map(([k, v]) => `<span class="word"><b>${esc(v.text)}</b><small>${esc(langs().find(l => l.id === v.lang)?.name || v.lang)}</small><button class="icon-btn" type="button" data-act="wordDel" data-key="${esc(k)}" aria-label="Delete ${esc(v.text)}">${svg('trash')}</button></span>`).join('')}</div></section>`).join('') || '<div class="card empty">No words yet. Add them as she says them.</div>'}`;
+}
+
+/* 9. daily tip */
+function dailyTip(s, d) { const it = s.daily?.items || []; if (!it.length) return ''; const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5); return `<div class="tip">${svg('bulb')}<span><b>${esc(s.daily.label || 'Tip')}:</b> ${esc(it[doy % it.length])}</span></div>`; }
+
+/* 11. token + backup nudges */
+function nudges() {
+  const out = []; const now = new Date();
+  const exp = L.conn?.expires; if (exp) { const n = dayDiff(parseDay(exp), now); if (n <= 30) out.push(`<div class="nudge ${n < 0 ? 'bad' : ''}"><span class="grow">${n < 0 ? 'The GitHub token has ended. Sync is paused until you add a new one.' : `The GitHub token ends in ${n} day${n === 1 ? '' : 's'}. Make a new one before then.`}</span><button class="btn sm" type="button" data-act="tab" data-tab="settings">Settings</button></div>`); }
+  const lb = L.lastBackup || L.since || Date.now(); const snooze = L.backupSnooze || 0;
+  if (Date.now() - lb > 30 * 864e5 && Date.now() > snooze && Object.keys(FILES).length) out.push(`<div class="nudge"><span class="grow">Time for the monthly backup file.</span><button class="btn sm primary" type="button" data-act="exportData">Download</button><button class="btn sm" type="button" data-act="backupLater">Later</button></div>`);
+  return out.join('');
+}
+
+/* 12. calendar reminders */
+function remList() { return (C().reminders || []).map(r => ({...r, time: L.rem?.[r.id]?.time || r.time, on: L.rem?.[r.id]?.on ?? true})); }
+function icsFile() {
+  const d = new Date(); const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Daybook//EN', 'CALSCALE:GREGORIAN'];
+  for (const r of remList().filter(r => r.on)) {
+    const [h, m] = r.time.split(':'); const start = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(h)}${pad(m)}00`;
+    lines.push('BEGIN:VEVENT', `UID:${r.id}-${uid()}@daybook`, `DTSTAMP:${stamp}`, `DTSTART:${start}`, 'DURATION:PT10M', `RRULE:${r.rrule || 'FREQ=DAILY'}`, `SUMMARY:${String(r.title).replace(/[,;\\]/g, m => '\\' + m)}`, ...(r.text ? [`DESCRIPTION:${String(r.text).replace(/[,;\\]/g, m => '\\' + m)}`] : []), 'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${String(r.title).replace(/[,;\\]/g, m => '\\' + m)}`, 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
+  }
+  lines.push('END:VCALENDAR'); return lines.join('\r\n') + '\r\n';
+}
+async function downloadIcs() {
+  const text = icsFile(); const file = new File([text], 'daybook-reminders.ics', {type: 'text/calendar'});
+  try { if (navigator.canShare?.({files: [file]})) { await navigator.share({files: [file], title: 'Reminders'}); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = 'daybook-reminders.ics'; document.body.appendChild(a); a.click(); a.remove();
 }
 
 /* ---------------- actions ---------------- */
@@ -796,13 +1097,34 @@ const ACT = {
   flowMove: async el => { const ids = flowAll().map(s => s.id); const i = ids.indexOf(el.dataset.id); const j = i + (+el.dataset.n); if (j < 0 || j >= ids.length) return; [ids[i], ids[j]] = [ids[j], ids[i]]; await setShared('flow.order', ids); render(); },
   flowReset: async () => { if (!confirm('Reset the daily flow to the default order with all steps on?')) return; await setShared('flow.order', null); await setShared('flow.off', null); render(); },
   reloadContent: async () => { CONTENT_SHA = null; await sync('reload'); toast(CONTENT ? 'Content reloaded' : 'Could not reload'); render(); },
-  exportData: () => { const data = {exported: new Date().toISOString(), app: APP_VERSION, files: Object.fromEntries(Object.entries(FILES).map(([p, f]) => [p, f.records])), waiting: waiting()}; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'})); a.download = `daybook-backup-${ymd(new Date())}.json`; document.body.appendChild(a); a.click(); a.remove(); },
+  exportData: () => { const data = {exported: new Date().toISOString(), app: APP_VERSION, files: Object.fromEntries(Object.entries(FILES).map(([p, f]) => [p, f.records])), waiting: waiting()}; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {type: 'application/json'})); a.download = `daybook-backup-${ymd(new Date())}.json`; document.body.appendChild(a); a.click(); a.remove(); L.lastBackup = Date.now(); saveLocal(); safeRender(); },
   testConn: async () => { toast('Testing…'); try { const r = await gh(repoPath()); toast(r.private ? 'Connected. Repo is private.' : 'Connected, but the repo is PUBLIC.'); } catch (e) { toast(e.status === 0 ? 'Offline' : e.status === 401 ? 'Token refused' : `Error: ${e.message}`); } },
   changeToken: () => { L.conn = {...L.conn, token: ''}; render(); },
   lock: async () => { if (!confirm('Remove the token from this phone? Your data stays on the phone. You will need the token to unlock again.')) return; L.conn = {...L.conn, token: ''}; await saveLocal(); render(); },
   wipe: async () => { const n = waiting(); if (!confirm(n ? `${n} changes have not synced yet and will be lost. Erase this phone anyway?` : 'Erase the token and all data from this phone? Your GitHub repo is not touched.')) return; await Promise.all(['kv', 'files', 'blobs'].map(s => DB.clear(s))); location.reload(); },
   checkUpdate: async () => { const r = await navigator.serviceWorker?.getRegistration(); if (!r) return toast('No update service'); await r.update(); if (r.waiting) { r.waiting.postMessage('skipWaiting'); toast('Updating…'); } else toast('You have the latest version'); }
 };
+Object.assign(ACT, {
+  mediaNote: el => openMediaNote(el.dataset.key),
+  msSummary: openMsSummary, printSheet: () => window.print(), shareMs: () => shareText('Milestones', msText()),
+  shelfPlayed: async el => { const k = `pl|${el.dataset.id}|${dk()}`; await put(P2.shelf, k, getRec(P2.shelf, k) ? null : true); render(); },
+  shelfRename: async el => { const v = getRec(P2.shelf, el.dataset.key); const t = prompt('Name', v?.title || ''); if (t == null) return; await put(P2.shelf, el.dataset.key, {...v, title: t.trim() || v.title}); render(); },
+  shelfDel: async el => { if (!confirmDel('Delete this recording from the shelf?')) return; const v = getRec(P2.shelf, el.dataset.key); if (v?.path) { const q = MEDIAQ.find(x => x.path === v.path && x.op === 'put'); if (q) MEDIAQ = MEDIAQ.filter(x => x !== q); else MEDIAQ.push({id: uid(), op: 'del', path: v.path}); await DB.del(v.path, 'blobs'); await persistQueues(); } await put(P2.shelf, el.dataset.key, null); render(); },
+  reviewDone: async el => { const k = `rd|${el.dataset.id}|${dk()}`; await put(P2.review, k, getRec(P2.review, k) ? null : true); render(); },
+  reviewDel: async el => { if (!confirmDel('Stop reviewing this one?')) return; await put(P2.review, `rv|${el.dataset.id}`, null); render(); },
+  count: async el => { const id = el.dataset.id; const v = Math.max(0, (+logGet('counter', id) || 0) + (+el.dataset.n)); await logPut('counter', id, v || null); render(); },
+  sleepStart: async el => { if (openSleep()) return; const d = new Date(); await put(P2.sleep, `sl|${uid()}`, {kind: el.dataset.kind, start: `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`, end: null}); toast('Asleep. Tap Awake when she wakes.'); render(); },
+  sleepWake: async () => { const op = openSleep(); if (!op) return; const d = new Date(); await put(P2.sleep, op[0], {...op[1], end: `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`}); toast(`Slept ${fmtH(hrs(op[1].start, d))}`); render(); },
+  sleepAdd: () => openSleepSheet(), sleepEdit: el => openSleepSheet(el.dataset.key),
+  sleepDel: async el => { if (!confirmDel('Delete this sleep entry?')) return; await put(P2.sleep, el.dataset.key, null); render(); },
+  balShift: el => { UI.balWeek = Math.min(0, (UI.balWeek || 0) + (+el.dataset.n)); render(); },
+  recapShift: el => { const d = parseDay((UI.recapMonth || ym(new Date())) + '-01'); d.setMonth(d.getMonth() + (+el.dataset.n)); UI.recapMonth = ym(d); render(); },
+  shareRecap: () => { const k = UI.recapMonth || ym(new Date()); shareText(`${monthLabel(k)} recap`, recapText(k)); },
+  wordDel: async el => { if (!confirmDel('Delete this word?')) return; await put(P2.words, el.dataset.key, null); render(); },
+  backupLater: async () => { L.backupSnooze = Date.now() + 7 * 864e5; await saveLocal(); render(); },
+  remToggle: async el => { const id = el.dataset.id; L.rem = {...L.rem, [id]: {...(L.rem?.[id] || {}), on: el.getAttribute('aria-checked') !== 'true'}}; await saveLocal(); render(); },
+  ics: downloadIcs
+});
 function refreshStrip() { if (UI.tab !== 'today') return; const strip = $('.strip'); if (!strip) return; const steps = flowSteps(); $$('button', strip).forEach((b, j) => { const st = stepStatus(steps[j]); b.classList.remove('done', 'partial'); if (st) b.classList.add(st); b.querySelector('i').innerHTML = st === 'done' ? svg('check', 'style="width:11px;height:11px;stroke-width:3.5"') : String(j + 1); }); }
 
 document.addEventListener('click', e => {
@@ -814,6 +1136,9 @@ document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'dayInput' && t.value) { UI.day = parseDay(t.value); render(); }
   if (t.id === 'photoInput' && t.files?.[0]) savePhoto(t.files[0]);
+  if (t.dataset.shelfFile !== undefined && t.files?.[0]) { const f = t.files[0]; await saveShelf(f, f.type || 'video/mp4', 0, f.name.replace(/\.[^.]+$/, '')); render(); }
+  if (t.dataset.setexp !== undefined) { L.conn = {...L.conn, expires: t.value || null, expiresManual: !!t.value}; await saveLocal(); render(); }
+  if (t.dataset.remtime) { const id = t.dataset.remtime; L.rem = {...L.rem, [id]: {...(L.rem?.[id] || {}), time: t.value}}; await saveLocal(); }
   if (t.dataset.period && t.value) { await setShared(`period.${t.dataset.period}.start`, t.value); render(); }
   if (t.dataset.setlocal) { L[t.dataset.setlocal] = t.value; await saveLocal(); }
   if (t.dataset.act === 'always') { await setShared(`flow.always.${t.dataset.id}`, t.checked || null); render(); }
@@ -829,8 +1154,13 @@ document.addEventListener('submit', async e => {
   const f = e.target; e.preventDefault();
   if (f.id === 'unlockForm') return doUnlock(f);
   const d = Object.fromEntries(new FormData(f));
+  if (['word', 'review', 'ownPick', 'idea'].includes(f.dataset.form)) f.reset();
   if (f.dataset.form === 'ownPick' && d.text.trim()) { const s = f.dataset.step; await logPut(s, 'pick', {text: d.text.trim(), tag: ''}); await logPut(s, 'done', true); render(); }
   if (f.dataset.form === 'spend') { const amt = parseFloat(d.amount); if (!(amt >= 0)) return; await put(P.budget, `b|${uid()}`, {amount: amt, cat: d.cat, note: d.note.trim(), date: d.date}); UI.budgetMonth = d.date.slice(0, 7); closeSheet(); render(); toast('Saved on phone'); }
+  if (f.dataset.form === 'mnote') { const key = f.dataset.key; const path = P.log(parseDay(key.slice(0, 10))); const v = getRec(path, key); const note = {}; mediaFields().forEach(x => { if ((d[x.id] || '').trim()) note[x.id] = d[x.id].trim(); }); await put(path, key, {...v, tag: d.tag || null, note}); closeSheet(); render(); toast('Note saved on phone'); }
+  if (f.dataset.form === 'review' && d.text.trim()) { await put(P2.review, `rv|${uid()}`, {text: d.text.trim(), start: dk()}); render(); toast('Added. It comes back tomorrow.'); }
+  if (f.dataset.form === 'word' && d.text.trim()) { await put(P2.words, `w|${uid()}`, {text: d.text.trim(), lang: d.lang, date: UI.tab === 'today' ? dk() : ymd(new Date())}); render(); toast('Word saved'); }
+  if (f.dataset.form === 'sleep') { if (d.end && d.end <= d.start) return toast('Wake time must be after sleep time'); await put(P2.sleep, f.dataset.key || `sl|${uid()}`, {kind: d.kind || 'night', start: d.start, end: d.end || null}); closeSheet(); render(); }
   if (f.dataset.form === 'idea' && d.text.trim()) { await put(P.custom, `idea|${uid()}`, {tag: d.tag, text: d.text.trim()}); openIdeaSheet(); render(); toast('Idea added'); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
@@ -853,6 +1183,7 @@ function startTimer() { clearInterval(timer); if (L.syncEvery > 0) timer = setIn
     FILES = await DB.all('files'); OPS = await DB.get('ops') || []; MEDIAQ = await DB.get('mediaq') || []; POS = await DB.get('pos') || {};
     SYNC.last = await DB.get('lastSync') || 0;
   } catch (e) { console.error(e); }
+  if (!L.since) { L.since = Date.now(); saveLocal(); }
   UI.tab = L.startTab || 'today';
   render(); startTimer();
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
