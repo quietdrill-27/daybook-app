@@ -333,3 +333,11 @@ input[type=radio]{width:18px;height:18px;vertical-align:-3px;accent-color:var(--
 .brow{grid-template-columns:minmax(124px,46%) minmax(0,1fr) 26px}
 .ctl{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 .moods{flex-wrap:nowrap}.moods button{flex:1 1 0;max-width:56px;width:auto;min-width:0}
+.sgroup{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.sgroup>summary{list-style:none;display:flex;align-items:center;gap:10px;padding:14px 16px;min-height:60px;cursor:pointer}
+.sgroup>summary::-webkit-details-marker{display:none}
+.sgroup>summary b{display:block;font-weight:720;font-size:1rem}
+.sgroup>summary small{display:block;color:var(--muted);font-size:.8rem}
+.sgroup>summary::after{content:"";width:9px;height:9px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg);flex:none;margin-right:4px;transition:transform .15s}
+.sgroup[open]>summary::after{transform:rotate(-135deg)}
+.sgroup>.setlist{border:0;border-top:1px solid var(--line);border-radius:0}

@@ -2,7 +2,7 @@
    All content and data live in a private GitHub repo that the user picks at unlock.
    This file holds no content of its own. */
 'use strict';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 /* ---------------- small helpers ---------------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -77,7 +77,7 @@ let OPS = [];                     // pending record changes [{id,path,key,t}]
 let MEDIAQ = [];                  // pending file uploads/deletes [{id,op,path,mime}]
 let POS = {};                     // flow position per day (this phone)
 const SYNC = {state: 'idle', last: 0, error: '', busy: false, again: false};
-const UI = {tab: 'today', day: new Date(), planPath: [], trackSeg: 'journal', budgetMonth: ym(new Date()), libQuery: '', ideaTag: {}, showAllIdeas: {}, rec: null};
+const UI = {setOpen: new Set(), tab: 'today', day: new Date(), planPath: [], trackSeg: 'journal', budgetMonth: ym(new Date()), libQuery: '', ideaTag: {}, showAllIdeas: {}, rec: null};
 let installPrompt = null;
 
 const P = {
@@ -670,12 +670,12 @@ function viewSettings() {
   const conf = budgetConf(); const tok = conn.token ? `${conn.token.slice(0, 11)}…${conn.token.slice(-4)}` : '';
   const people = C().people || [];
   return `<h2 class="h2">Settings</h2>
-  <div class="group"><p class="eyebrow">Sync</p><div class="setlist">
+  <details class="sgroup" data-g="sync" ${UI.setOpen?.has('sync') ? 'open' : ''}><summary><span class="grow"><b>Sync</b><small>${n ? `${n} waiting` : 'All synced'}</small></span></summary><div class="setlist">
     <div class="setrow"><div class="grow"><b>${n ? `${n} change${n === 1 ? '' : 's'} waiting` : 'Everything synced'}</b><small>Last synced ${esc(ago(SYNC.last))}${SYNC.error ? `. ${esc(SYNC.error)}` : ''}</small></div><button class="btn sm primary" type="button" data-act="syncNow">${svg('sync')} Sync</button></div>
     <div class="setrow"><div class="grow"><b>Sync automatically</b><small>When online, after each change and when the app opens</small></div>${sw('toggleLocal', L.autoSync, 'Sync automatically', 'data-k="autoSync"')}</div>
     <div class="setrow"><div class="grow"><b>Also check every</b><small>While the app is open</small></div>${miniSeg('setEvery', L.syncEvery, [[1, '1m'], [5, '5m'], [15, '15m'], [0, 'Off']])}</div>
-  </div></div>
-  <div class="group"><p class="eyebrow">This phone</p><div class="setlist">
+  </div></details>
+  <details class="sgroup" data-g="phone" ${UI.setOpen?.has('phone') ? 'open' : ''}><summary><span class="grow"><b>This phone</b><small>Who I am, theme, text size</small></span></summary><div class="setlist">
     ${people.length ? `<div class="setrow"><div class="grow"><b>I am</b><small>Marks who did what</small></div>${miniSeg('setMe', L.me, people.map(p => [p.id, p.name]))}</div>` : ''}
     <div class="setrow"><div class="grow"><b>Theme</b></div>${miniSeg('setTheme', L.theme, [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']])}</div>
     <div class="setrow"><div class="grow"><b>Text size</b></div>${miniSeg('setSize', L.size, [['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']])}</div>
@@ -684,33 +684,33 @@ function viewSettings() {
     <div class="setrow"><div class="grow"><b>Show tips</b><small>Small hints inside steps</small></div>${sw('toggleLocal', L.hints, 'Show tips', 'data-k="hints"')}</div>
     <div class="setrow"><div class="grow"><b>Vibrate on save</b><small>Android only</small></div>${sw('toggleLocal', L.haptics, 'Vibrate on save', 'data-k="haptics"')}</div>
     <div class="setrow"><div class="grow"><b>Ask before deleting</b></div>${sw('toggleLocal', L.confirmDeletes, 'Ask before deleting', 'data-k="confirmDeletes"')}</div>
-  </div></div>
-  <div class="group"><p class="eyebrow">Daily flow (shared)</p><div class="setlist">
+  </div></details>
+  <details class="sgroup" data-g="flow" ${UI.setOpen?.has('flow') ? 'open' : ''}><summary><span class="grow"><b>Daily flow (shared)</b><small>Turn steps on or off, change order</small></span></summary><div class="setlist">
     ${steps.map((s, i) => `<div class="setrow"><div class="grow"><b>${esc(tpl(shortTitle(s), ctxFor(new Date())))}</b><small>${s.when ? `${s.when.weekdays ? ` · only ${s.when.weekdays.map(w => WD[w].slice(0, 3)).join(', ')}` : ''}${s.when.monthDays ? ` · days ${s.when.monthDays.join('–')} of month` : ''}`.replace(/^ · /, '') : 'Every day'}${s.kind === 'period' ? ' · only when active' : ''}</small>
       ${s.when ? `<label class="tiny row" style="margin-top:4px;gap:6px"><input type="checkbox" data-act="always" data-id="${esc(s.id)}" ${shared(`flow.always.${s.id}`) ? 'checked' : ''} style="width:18px;height:18px;min-height:0"> Show every day</label>` : ''}</div>
       <span class="ctl"><span class="order-btns"><button class="icon-btn" type="button" data-act="flowMove" data-id="${esc(s.id)}" data-n="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${svg('up')}</button><button class="icon-btn" type="button" data-act="flowMove" data-id="${esc(s.id)}" data-n="1" ${i === steps.length - 1 ? 'disabled' : ''} aria-label="Move down">${svg('down')}</button></span>
       ${sw('flowToggle', !off.has(s.id), `Show ${s.title}`, `data-id="${esc(s.id)}"`)}</span></div>`).join('')}
     <button class="setrow" type="button" data-act="flowReset"><span class="grow"><b>Reset order and switches</b></span></button>
-  </div></div>
-  ${C().budget ? `<div class="group"><p class="eyebrow">Budget (shared)</p><div class="setlist">
+  </div></details>
+  ${C().budget ? `<details class="sgroup" data-g="budget" ${UI.setOpen?.has('budget') ? 'open' : ''}><summary><span class="grow"><b>Budget (shared)</b><small>Monthly amounts</small></span></summary><div class="setlist">
     <div class="setrow"><div class="grow"><b>Monthly total</b></div><input type="number" inputmode="decimal" style="width:120px" data-shared="budget.monthly" value="${esc(conf.monthly)}"></div>
     ${conf.cats.map(c => `<div class="setrow"><div class="grow"><b>${esc(c.name)}</b></div><input type="number" inputmode="decimal" style="width:120px" data-shared="budget.cat.${esc(c.id)}" value="${esc(c.amount)}"></div>`).join('')}
     <div class="setrow"><div class="grow"><b>Currency label</b></div><input type="text" style="width:120px" data-shared="budget.currency" value="${esc(conf.currency)}"></div>
-  </div></div>` : ''}
-  ${(C().reminders || []).length ? `<div class="group"><p class="eyebrow">Reminders</p><div class="setlist">
+  </div></details>` : ''}
+  ${(C().reminders || []).length ? `<details class="sgroup" data-g="rem" ${UI.setOpen?.has('rem') ? 'open' : ''}><summary><span class="grow"><b>Reminders</b><small>Calendar alerts</small></span></summary><div class="setlist">
     ${remList().map(r => `<div class="setrow"><div class="grow"><b>${esc(r.title)}</b><small>${esc(r.when || '')}</small></div><input type="time" style="width:112px" data-remtime="${esc(r.id)}" value="${esc(r.time)}" aria-label="Time for ${esc(r.title)}">${sw('remToggle', r.on, r.title, `data-id="${esc(r.id)}"`)}</div>`).join('')}
     <button class="setrow" type="button" data-act="ics"><span class="grow"><b>Add these to my calendar</b><small>Phones can't get app alerts without a server, so this makes calendar alerts instead. Download again after changes.</small></span><span class="chev"></span></button>
-  </div></div>` : ''}
-  <div class="group"><p class="eyebrow">Recordings</p><div class="setlist">
+  </div></details>` : ''}
+  <details class="sgroup" data-g="rec" ${UI.setOpen?.has('rec') ? 'open' : ''}><summary><span class="grow"><b>Recordings</b><small>Voice note length, photo size</small></span></summary><div class="setlist">
     <div class="setrow"><div class="grow"><b>Longest voice note</b></div>${miniSeg('setAudioMax', L.audioMax, [[2, '2m'], [5, '5m'], [10, '10m'], [30, '30m']])}</div>
     <div class="setrow"><div class="grow"><b>Photo size</b><small>Smaller syncs faster</small></div>${miniSeg('setPhoto', L.photoSize, [[1024, 'S'], [1600, 'M'], [2400, 'L']])}</div>
-  </div></div>
-  <div class="group"><p class="eyebrow">Content</p><div class="setlist">
+  </div></details>
+  <details class="sgroup" data-g="content" ${UI.setOpen?.has('content') ? 'open' : ''}><summary><span class="grow"><b>Content</b><small>Own ideas, backup</small></span></summary><div class="setlist">
     <button class="setrow" type="button" data-act="addIdea"><span class="grow"><b>My own activity ideas</b><small>${entries(P.custom, 'idea|').length} added</small></span><span class="chev"></span></button>
     <button class="setrow" type="button" data-act="reloadContent"><span class="grow"><b>Reload content from repo</b><small>${esc(conn.contentPath || CONTENT_DEFAULT)}</small></span><span class="chev"></span></button>
     <button class="setrow" type="button" data-act="exportData"><span class="grow"><b>Download a backup</b><small>All data from this phone as one file. Last: ${L.lastBackup ? esc(ago(L.lastBackup)) : 'never'}. A reminder shows monthly.</small></span><span class="chev"></span></button>
-  </div></div>
-  <div class="group"><p class="eyebrow">Connection</p><div class="setlist">
+  </div></details>
+  <details class="sgroup" data-g="conn" ${UI.setOpen?.has('conn') ? 'open' : ''}><summary><span class="grow"><b>Connection</b><small>Token and repo</small></span></summary><div class="setlist">
     <div class="setrow"><div class="grow"><b>Repo</b><small>${esc(conn.owner)}/${esc(conn.repo)} · ${esc(conn.branch || 'main')}</small></div></div>
     <div class="setrow"><div class="grow"><b>Token</b><small>${esc(tok)} · stored only on this phone</small></div></div>
     <div class="setrow"><div class="grow"><b>Token ends on</b><small>${conn.expires ? `${esc(dayLabel(parseDay(conn.expires)))} ${parseDay(conn.expires).getFullYear()}. A reminder shows 30 days before.` : 'Enter the date GitHub showed, so the app can remind you'}</small></div><input type="date" style="width:150px" data-setexp value="${esc(conn.expires || '')}" aria-label="Token end date"></div>
@@ -718,11 +718,11 @@ function viewSettings() {
     <button class="setrow" type="button" data-act="changeToken"><span class="grow"><b>Change token or repo</b></span><span class="chev"></span></button>
     <button class="setrow" type="button" data-act="lock"><span class="grow"><b>Lock app</b><small>Removes the token from this phone. Data stays.</small></span><span class="chev"></span></button>
     <button class="setrow" type="button" data-act="wipe"><span class="grow"><b style="color:var(--bad)">Erase this phone</b><small>Removes token, data and recordings from this phone only</small></span><span class="chev"></span></button>
-  </div></div>
-  <div class="group"><p class="eyebrow">App</p><div class="setlist">
+  </div></details>
+  <details class="sgroup" data-g="app" ${UI.setOpen?.has('app') ? 'open' : ''}><summary><span class="grow"><b>App</b><small>Install, update</small></span></summary><div class="setlist">
     ${!isStandalone() ? `<button class="setrow" type="button" data-act="installHelp"><span class="grow"><b>Install on Home Screen</b></span><span class="chev"></span></button>` : ''}
     <button class="setrow" type="button" data-act="checkUpdate"><span class="grow"><b>Check for app update</b><small>Version ${APP_VERSION}</small></span><span class="chev"></span></button>
-  </div></div>
+  </div></details>
   <p class="tiny muted" style="text-align:center">The app code is public. Your content and data live only in your private repo and on this phone.</p>`;
 }
 
@@ -1163,6 +1163,7 @@ document.addEventListener('submit', async e => {
   if (f.dataset.form === 'sleep') { if (d.end && d.end <= d.start) return toast('Wake time must be after sleep time'); await put(P2.sleep, f.dataset.key || `sl|${uid()}`, {kind: d.kind || 'night', start: d.start, end: d.end || null}); closeSheet(); render(); }
   if (f.dataset.form === 'idea' && d.text.trim()) { await put(P.custom, `idea|${uid()}`, {tag: d.tag, text: d.text.trim()}); openIdeaSheet(); render(); toast('Idea added'); }
 });
+document.addEventListener('toggle', e => { const d = e.target; if (d.classList?.contains('sgroup')) { d.open ? UI.setOpen.add(d.dataset.g) : UI.setOpen.delete(d.dataset.g); } }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
 window.addEventListener('online', () => { badge(); sync('online'); });
 window.addEventListener('offline', () => { SYNC.state = 'offline'; badge(); });
