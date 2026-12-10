@@ -341,3 +341,9 @@ input[type=radio]{width:18px;height:18px;vertical-align:-3px;accent-color:var(--
 .sgroup>summary::after{content:"";width:9px;height:9px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg);flex:none;margin-right:4px;transition:transform .15s}
 .sgroup[open]>summary::after{transform:rotate(-135deg)}
 .sgroup>.setlist{border:0;border-top:1px solid var(--line);border-radius:0}
+.modeform .row{flex-wrap:wrap;align-items:flex-end}
+.modeform .field{min-width:128px;flex:1}
+.modeform select{width:100%}
+.modecard{margin-bottom:2px}
+.modebar{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:8px 14px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));background:color-mix(in srgb,var(--accent) 10%,var(--surface));border-radius:14px;font:inherit;font-weight:650;color:var(--text);text-align:left;cursor:pointer}
+.modebar .dot{background:var(--accent)}.modebar small{color:var(--accent);font-weight:650}

@@ -2,7 +2,7 @@
    All content and data live in a private GitHub repo that the user picks at unlock.
    This file holds no content of its own. */
 'use strict';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 
 /* ---------------- small helpers ---------------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -249,9 +249,9 @@ function counterText(d) {
   if (m < 0) return ''; return `${Math.floor(m / 12)} yrs ${m % 12} mo`;
 }
 function ctxFor(d) {
-  const cal = C().calendar || {}; const k = ym(d);
+  const cal = C().calendar || {}; const k = ym(d); const mo = modeAt(d); const mid = mo?.id;
   const weeks = cal.weeks || []; const wi = Math.max(0, Math.min(Math.floor((d.getDate() - 1) / 7), weeks.length - 1));
-  return {date: dayLabel(d), month: cal.months?.[k] || {}, monthName: monthLabel(k), weekday: cal.weekdays?.[d.getDay()] || {name: WD[d.getDay()]}, week: {...(weeks[wi] || {}), index: wi + 1},
+  return {date: dayLabel(d), month: cal.months?.[k] || {}, monthName: monthLabel(k), weekday: withMode(cal.weekdays?.[d.getDay()], mid) || {name: WD[d.getDay()]}, week: {...(withMode(weeks[wi], mid) || {}), index: wi + 1}, mode: mo || {},
     year: inRange(cal.years, k) || {}, quarter: inRange(cal.quarters, k) || {}, counter: counterText(d), buys: cal.buys?.[k] || [], me: personName(L.me)};
 }
 function tpl(s, ctx) { return String(s ?? '').replace(/\{([\w.]+)\}/g, (_, p) => { const v = p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), ctx); return v == null ? '' : String(v); }); }
@@ -366,18 +366,63 @@ function flowAll() {
 }
 function stepApplies(s, d) {
   if (s.kind === 'period' && !periodDay(s.period, d)) return false;
+  if (!modeOk(s, modeAt(d)?.id) && !shared(`flow.always.${s.id}`)) return false;
   const w = s.when; if (!w || shared(`flow.always.${s.id}`)) return true;
   if (w.weekdays && !w.weekdays.includes(d.getDay())) return false;
   if (w.monthDays && (d.getDate() < w.monthDays[0] || d.getDate() > w.monthDays[1])) return false;
   return true;
 }
-function flowSteps(d = UI.day) { const off = new Set(shared('flow.off') || []); return flowAll().filter(s => !off.has(s.id) && stepApplies(s, d)); }
+function flowSteps(d = UI.day) { const off = new Set(shared('flow.off') || []); const mid = modeAt(d)?.id; return flowAll().filter(s => !off.has(s.id) && stepApplies(s, d)).map(s => withMode(s, mid)); }
 const lk = (step, item) => `${dk()}|${step}|${item}`;
 const logGet = (step, item) => getRec(P.log(UI.day), lk(step, item));
 const logPut = (step, item, v) => put(P.log(UI.day), lk(step, item), v);
-function periodDay(pid, d) {
-  const p = (C().periods || []).find(x => x.id === pid); const start = shared(`period.${pid}.start`); if (!p || !start) return 0;
-  const n = dayDiff(d, parseDay(start)) + 1; return n >= 1 && n <= (p.length || 1) ? n : 0;
+function periodInfo(pid, d) {
+  const p = (C().periods || []).find(x => x.id === pid); if (!p) return null; const T = p.length || 1;
+  if (p.mode) { const m = modeAt(d); if (!m || m.id !== p.mode || !m.range) return null; return {p, n: m.n, len: m.len, t: templDay(m.n, m.len, T, p.repeatFrom)}; }
+  const start = shared(`period.${pid}.start`); if (!start) return null;
+  const n = dayDiff(d, parseDay(start)) + 1; return n >= 1 && n <= T ? {p, n, len: T, t: n} : null;
+}
+function templDay(n, len, T, lo = 1) { // map day n of a len-day stretch onto a T-day plan: keep the start and the last two days, repeat the middle
+  if (len === T) return n; const tail = Math.min(2, T);
+  if (n > len - tail) return Math.max(1, T - (len - n));
+  if (n <= T - tail) return n;
+  lo = Math.min(Math.max(1, lo), T - tail); const span = T - tail - lo + 1; return lo + ((n - lo) % span);
+}
+const periodDay = (pid, d) => periodInfo(pid, d)?.n || 0;
+
+/* ---------------- modes (e.g. who is home) ---------------- */
+const MODES = () => (C().modes?.list?.length ? C().modes : null);
+const modeDef = id => MODES()?.list.find(x => x.id === id);
+const modeBase = () => { const m = MODES(); const b = shared('mode.base'); return modeDef(b) && !modeDef(b).dated ? b : (m.default || m.list.find(x => !x.dated)?.id); };
+function modeRanges() { return entries(P.shared, 'mode.range.').map(([k, v]) => ({id: k.slice(11), ...v})).filter(r => r.from && r.to && modeDef(r.mode)).sort((a, b) => a.from.localeCompare(b.from)); }
+function modeAt(d = new Date()) {
+  const m = MODES(); if (!m) return null; const k = ymd(d);
+  const r = modeDef(modeBase())?.ignoresDated ? null : modeRanges().filter(x => k >= x.from && k <= x.to).pop();
+  if (r) { const n = dayDiff(d, parseDay(r.from)) + 1; const len = dayDiff(parseDay(r.to), parseDay(r.from)) + 1; return {...modeDef(r.mode), range: r, n, len}; }
+  return {...modeDef(modeBase())};
+}
+function withMode(o, mid) { const x = o?.modes && !Array.isArray(o.modes) ? o.modes[mid] : null; return x ? {...o, ...x} : o; }
+function modeOk(o, mid) { return !Array.isArray(o?.modes) || !mid || o.modes.includes(mid); }
+function nextRange(d = new Date()) { const k = ymd(d); return modeRanges().find(r => r.from > k); }
+function modeLine(d = new Date()) {
+  const m = modeAt(d); if (!m) return ''; if (m.range) return `${m.badge || m.name}, day ${m.n}`;
+  return m.id === (MODES().default || '') ? '' : (m.badge || m.name);
+}
+function modeCard(where) {
+  const M = MODES(); if (!M) return ''; const cur = modeAt(); const base = modeBase(); const k = ymd(new Date());
+  const fixed = M.list.filter(x => !x.dated); const dated = M.list.filter(x => x.dated);
+  const ranges = modeRanges().filter(r => r.to >= k || where === 'settings');
+  const fmt = r => `${dayLabel(parseDay(r.from))} – ${dayLabel(parseDay(r.to))}${r.from.slice(0, 4) !== k.slice(0, 4) ? ` ${r.from.slice(0, 4)}` : ''}`;
+  const len = r => dayDiff(parseDay(r.to), parseDay(r.from)) + 1;
+  return `<div class="setrow"><div class="grow"><b>Now: ${esc(cur.name)}</b><small>${esc(cur.range ? `Day ${cur.n} of ${cur.len}. ` : '')}${esc(cur.sub || '')}</small></div></div>
+    ${fixed.length > 1 ? `<div class="setrow"><div class="grow"><b>${esc(M.baseLabel || 'Usually')}</b><small>${esc(modeDef(base)?.sub || '')}</small></div>${miniSeg('setModeBase', base, fixed.map(x => [x.id, x.short || x.name]))}</div>` : ''}
+    ${dated.length && modeDef(base)?.ignoresDated ? `<div class="setrow"><div class="grow"><small>${esc(modeDef(base).pausedText || 'Dates are paused in this mode.')}</small></div></div>` : ''}
+    ${dated.length && !modeDef(base)?.ignoresDated ? `${ranges.map(r => `<div class="setrow"><div class="grow"><b>${esc(modeDef(r.mode).name)}: ${esc(fmt(r))}</b><small>${len(r)} day${len(r) === 1 ? '' : 's'}${k >= r.from && k <= r.to ? ' · now' : r.to < k ? ' · past' : ` · starts in ${dayDiff(parseDay(r.from), new Date())} day${dayDiff(parseDay(r.from), new Date()) === 1 ? '' : 's'}`}</small></div>
+        <button class="icon-btn" type="button" data-act="delModeRange" data-id="${esc(r.id)}" aria-label="Delete dates">${svg('trash')}</button></div>`).join('')}
+      <form class="setrow modeform" data-form="modeRange"><div class="grow"><b>Add dates</b><small>${esc(M.datedHint || 'From and to, both days included')}</small>
+        <div class="row nowrap" style="margin-top:8px">${dated.length > 1 ? `<select name="mode" aria-label="Mode">${dated.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select>` : `<input type="hidden" name="mode" value="${esc(dated[0].id)}">`}
+        <label class="field grow">From<input type="date" name="from" required></label><label class="field grow">To<input type="date" name="to" required></label></div>
+        <button class="btn sm primary" type="submit" style="margin-top:8px">${svg('plus')} Add ${esc(dated[0].short || dated[0].name)}</button></div></form>` : ''}`;
 }
 function stepStatus(s) {
   const k = s.kind;
@@ -399,7 +444,8 @@ function viewToday() {
   if (!steps.length) return `<div class="card empty">No steps are switched on. Turn some on in Settings.</div>`;
   const i = curStepIndex(steps); const s = steps[i]; const ctx = ctxFor(d);
   POS[`seen|${dk()}|${s.id}`] = 1; DB.set('pos', POS);
-  return `${nudges()}
+  const ml = MODES() && modeLine(d);
+  return `${nudges()}${ml ? `<button class="modebar" type="button" data-act="tab" data-tab="settings" data-open="mode"><i class="dot"></i><span class="grow">${esc(modeAt(d).range ? `${modeAt(d).badge || modeAt(d).name} · day ${modeAt(d).n} of ${modeAt(d).len}` : ml)}</span><small>Change</small></button>` : ''}
   <div class="daybar">
     <button class="icon-btn" type="button" data-act="dayShift" data-n="-1" aria-label="Previous day">${svg('left')}</button>
     <label class="daypick"><span>${today ? 'Today' : esc(dayLabel(d))}</span><small>${today ? esc(dayLabel(d)) : 'Tap to change day'}</small><input type="date" id="dayInput" value="${dk()}" aria-label="Pick a day"></label>
@@ -470,15 +516,15 @@ function renderPick(s, ctx) {
     <form class="row nowrap" data-form="ownPick" data-step="${esc(s.id)}"><input type="text" name="text" placeholder="Did something else? Type it" aria-label="Own activity"><button class="btn sm" type="submit">Save</button></form>`;
 }
 function renderPeriod(s) {
-  const p = (C().periods || []).find(x => x.id === s.period); const n = periodDay(s.period, UI.day); if (!p || !n) return '';
-  const e = (p.days || []).find(x => n >= x.from && n <= x.to);
-  return `<p class="h3">Day ${n} of ${p.length}</p><div class="daydots">${Array.from({length: p.length}, (_, j) => `<span class="${j + 1 < n ? 'past' : j + 1 === n ? 'now' : ''}">${j + 1}</span>`).join('')}</div>
+  const pi = periodInfo(s.period, UI.day); if (!pi) return ''; const {p, n, len, t} = pi;
+  const e = (p.days || []).find(x => t >= x.from && t <= x.to);
+  return `<p class="h3">Day ${n} of ${len}</p><div class="daydots">${Array.from({length: len}, (_, j) => `<span class="${j + 1 < n ? 'past' : j + 1 === n ? 'now' : ''}">${j + 1}</span>`).join('')}</div>
     ${e ? `<div class="card flat"><b>${esc(e.title)}</b><p>${esc(e.text)}</p></div>` : ''}
     <ul class="list">${checkRow(lk(s.id, 'done'), P.log(UI.day), "Did today's plan")}</ul>`;
 }
 function routineKey(r, d = UI.day) { return r.every === 'week' ? isoWeek(d) : r.every === 'month' ? ym(d) : r.every === 'day' ? ymd(d) : 'once'; }
 function routineItems(ids, grouped) {
-  const rs = (C().routines || []).filter(r => !ids || ids.includes(r.id));
+  const mid = modeAt(UI.day)?.id; const rs = (C().routines || []).filter(r => (!ids || ids.includes(r.id)) && modeOk(r, mid)).map(r => withMode(r, mid));
   const groups = rs.map(r => ({title: r.title, items: (r.items || []).map((t, i) => ({key: `rt|${routineKey(r)}|${r.id}|${i}`, text: t}))}));
   return grouped ? groups : groups.flatMap(g => g.items);
 }
@@ -600,9 +646,9 @@ function viewJournal() {
 }
 function viewTasks() {
   const save = UI.day; UI.day = new Date();
-  const groups = (C().routines || []).map(r => `<section class="card"><div class="row nowrap"><h3 class="h3 grow">${esc(r.title)}</h3><span class="tiny muted">${r.every === 'week' ? 'Resets weekly' : r.every === 'month' ? 'Resets monthly' : r.every === 'day' ? 'Daily' : 'One time'}</span></div><ul class="list">${(r.items || []).map((t, i) => checkRow(`rt|${routineKey(r)}|${r.id}|${i}`, P.track, t)).join('')}</ul></section>`).join('');
+  const mid = modeAt()?.id; const groups = (C().routines || []).filter(r => modeOk(r, mid)).map(r => withMode(r, mid)).map(r => `<section class="card"><div class="row nowrap"><h3 class="h3 grow">${esc(r.title)}</h3><span class="tiny muted">${r.every === 'week' ? 'Resets weekly' : r.every === 'month' ? 'Resets monthly' : r.every === 'day' ? 'Daily' : 'One time'}</span></div><ul class="list">${(r.items || []).map((t, i) => checkRow(`rt|${routineKey(r)}|${r.id}|${i}`, P.track, t)).join('')}</ul></section>`).join('');
   UI.day = save;
-  const periods = (C().periods || []).map(p => { const start = shared(`period.${p.id}.start`); const n = periodDay(p.id, new Date());
+  const periods = MODES() ? `<details class="sgroup modecard" data-g="mode" ${UI.setOpen?.has('mode') ? 'open' : ''}><summary><span class="grow"><b>${esc(C().modes.title || 'Mode')}</b><small>${esc(modeAt().name)}${modeAt().range ? ` · day ${modeAt().n} of ${modeAt().len}` : ''}</small></span></summary><div class="setlist">${modeCard('tasks')}</div></details>` : (C().periods || []).filter(p => !p.mode).map(p => { const start = shared(`period.${p.id}.start`); const n = periodDay(p.id, new Date());
     return `<section class="card"><h3 class="h3">${esc(p.name)}</h3><p class="small muted">${n ? `Day ${n} of ${p.length}. It shows up in Today's flow.` : start ? `Last started ${esc(dayLabel(parseDay(start)))}.` : `Not active. Start it on the first day and a ${p.length}-day plan appears in Today's flow.`}</p>
       <div class="row">${n ? `<button class="btn sm" type="button" data-act="periodStop" data-id="${esc(p.id)}">End now</button>` : `<button class="btn sm primary" type="button" data-act="periodStart" data-id="${esc(p.id)}">Starts today</button>`}<label class="btn sm" style="position:relative">Pick start date<input type="date" data-period="${esc(p.id)}" style="position:absolute;inset:0;opacity:0;min-height:0;padding:0"></label></div></section>`; }).join('');
   return (periods + groups) || `<div class="card empty">No tasks in the content file.</div>`;
@@ -675,6 +721,7 @@ function viewSettings() {
     <div class="setrow"><div class="grow"><b>Sync automatically</b><small>When online, after each change and when the app opens</small></div>${sw('toggleLocal', L.autoSync, 'Sync automatically', 'data-k="autoSync"')}</div>
     <div class="setrow"><div class="grow"><b>Also check every</b><small>While the app is open</small></div>${miniSeg('setEvery', L.syncEvery, [[1, '1m'], [5, '5m'], [15, '15m'], [0, 'Off']])}</div>
   </div></details>
+  ${MODES() ? `<details class="sgroup" data-g="mode" ${UI.setOpen?.has('mode') ? 'open' : ''}><summary><span class="grow"><b>${esc(C().modes.title || 'Mode')}</b><small>${esc(modeAt().name)}${modeAt().range ? ` · day ${modeAt().n} of ${modeAt().len}` : ''}</small></span></summary><div class="setlist">${modeCard('settings')}</div></details>` : ''}
   <details class="sgroup" data-g="phone" ${UI.setOpen?.has('phone') ? 'open' : ''}><summary><span class="grow"><b>This phone</b><small>Who I am, theme, text size</small></span></summary><div class="setlist">
     ${people.length ? `<div class="setrow"><div class="grow"><b>I am</b><small>Marks who did what</small></div>${miniSeg('setMe', L.me, people.map(p => [p.id, p.name]))}</div>` : ''}
     <div class="setrow"><div class="grow"><b>Theme</b></div>${miniSeg('setTheme', L.theme, [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']])}</div>
@@ -686,8 +733,8 @@ function viewSettings() {
     <div class="setrow"><div class="grow"><b>Ask before deleting</b></div>${sw('toggleLocal', L.confirmDeletes, 'Ask before deleting', 'data-k="confirmDeletes"')}</div>
   </div></details>
   <details class="sgroup" data-g="flow" ${UI.setOpen?.has('flow') ? 'open' : ''}><summary><span class="grow"><b>Daily flow (shared)</b><small>Turn steps on or off, change order</small></span></summary><div class="setlist">
-    ${steps.map((s, i) => `<div class="setrow"><div class="grow"><b>${esc(tpl(shortTitle(s), ctxFor(new Date())))}</b><small>${s.when ? `${s.when.weekdays ? ` · only ${s.when.weekdays.map(w => WD[w].slice(0, 3)).join(', ')}` : ''}${s.when.monthDays ? ` · days ${s.when.monthDays.join('–')} of month` : ''}`.replace(/^ · /, '') : 'Every day'}${s.kind === 'period' ? ' · only when active' : ''}</small>
-      ${s.when ? `<label class="tiny row" style="margin-top:4px;gap:6px"><input type="checkbox" data-act="always" data-id="${esc(s.id)}" ${shared(`flow.always.${s.id}`) ? 'checked' : ''} style="width:18px;height:18px;min-height:0"> Show every day</label>` : ''}</div>
+    ${steps.map((s, i) => `<div class="setrow"><div class="grow"><b>${esc(tpl(shortTitle(s), ctxFor(new Date())))}</b><small>${s.when ? `${s.when.weekdays ? ` · only ${s.when.weekdays.map(w => WD[w].slice(0, 3)).join(', ')}` : ''}${s.when.monthDays ? ` · days ${s.when.monthDays.join('–')} of month` : ''}`.replace(/^ · /, '') : 'Every day'}${s.kind === 'period' ? ' · only when active' : ''}${Array.isArray(s.modes) && MODES() ? ` · only ${s.modes.map(m => modeDef(m)?.short || modeDef(m)?.name || m).join(', ')}` : ''}</small>
+      ${s.when || Array.isArray(s.modes) ? `<label class="tiny row" style="margin-top:4px;gap:6px"><input type="checkbox" data-act="always" data-id="${esc(s.id)}" ${shared(`flow.always.${s.id}`) ? 'checked' : ''} style="width:18px;height:18px;min-height:0"> Show every day</label>` : ''}</div>
       <span class="ctl"><span class="order-btns"><button class="icon-btn" type="button" data-act="flowMove" data-id="${esc(s.id)}" data-n="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${svg('up')}</button><button class="icon-btn" type="button" data-act="flowMove" data-id="${esc(s.id)}" data-n="1" ${i === steps.length - 1 ? 'disabled' : ''} aria-label="Move down">${svg('down')}</button></span>
       ${sw('flowToggle', !off.has(s.id), `Show ${s.title}`, `data-id="${esc(s.id)}"`)}</span></div>`).join('')}
     <button class="setrow" type="button" data-act="flowReset"><span class="grow"><b>Reset order and switches</b></span></button>
@@ -1023,6 +1070,7 @@ function dailyTip(s, d) { const it = s.daily?.items || []; if (!it.length) retur
 function nudges() {
   const out = []; const now = new Date();
   const exp = L.conn?.expires; if (exp) { const n = dayDiff(parseDay(exp), now); if (n <= 30) out.push(`<div class="nudge ${n < 0 ? 'bad' : ''}"><span class="grow">${n < 0 ? 'The GitHub token has ended. Sync is paused until you add a new one.' : `The GitHub token ends in ${n} day${n === 1 ? '' : 's'}. Make a new one before then.`}</span><button class="btn sm" type="button" data-act="tab" data-tab="settings">Settings</button></div>`); }
+  if (MODES()) { const r = nextRange(now); const def = r && modeDef(r.mode); const n = r ? dayDiff(parseDay(r.from), now) : 99; if (def && n <= (def.soonDays ?? 7) && !modeAt(now).range && !modeDef(modeBase())?.ignoresDated) out.push(`<div class="nudge"><span class="grow">${esc(tpl(def.soon || '{name} starts in {n} days.', {name: def.name, n: n === 1 ? '1' : n}).replace('in 1 days', 'tomorrow'))}</span></div>`); }
   const lb = L.lastBackup || L.since || Date.now(); const snooze = L.backupSnooze || 0;
   if (Date.now() - lb > 30 * 864e5 && Date.now() > snooze && Object.keys(FILES).length) out.push(`<div class="nudge"><span class="grow">Time for the monthly backup file.</span><button class="btn sm primary" type="button" data-act="exportData">Download</button><button class="btn sm" type="button" data-act="backupLater">Later</button></div>`);
   return out.join('');
@@ -1048,7 +1096,7 @@ async function downloadIcs() {
 /* ---------------- actions ---------------- */
 const confirmDel = msg => !L.confirmDeletes || confirm(msg);
 const ACT = {
-  tab: el => { UI.tab = el.dataset.tab; if (UI.tab === 'plan' && !UI.planPath.length) UI.planPath = []; render(); window.scrollTo(0, 0); },
+  tab: el => { UI.tab = el.dataset.tab; if (el.dataset.open) UI.setOpen.add(el.dataset.open); if (UI.tab === 'plan' && !UI.planPath.length) UI.planPath = []; render(); window.scrollTo(0, 0); },
   openSync: () => { openSheet('Sync', '', 'sync'); fillSyncSheet(); },
   syncNow: () => { sync('manual'); },
   closeSheet,
@@ -1079,6 +1127,8 @@ const ACT = {
   planNow: () => { UI.planPath = nowPath(); render(); },
   seg: el => { UI.trackSeg = el.dataset.seg; render(); },
   openDay: el => { UI.day = parseDay(el.dataset.day); const steps = flowSteps(); const sum = steps.find(s => s.kind === 'summary'); if (sum) POS[dk()] = sum.id; UI.tab = 'today'; render(); window.scrollTo(0, 0); },
+  setModeBase: async el => { await setShared('mode.base', el.dataset.v); render(); toast(`Now: ${modeAt().name}`); },
+  delModeRange: async el => { if (!confirmDel('Delete these dates?')) return; await setShared(`mode.range.${el.dataset.id}`, null); render(); },
   periodStart: async el => { await setShared(`period.${el.dataset.id}.start`, ymd(new Date())); render(); },
   periodStop: async el => { await setShared(`period.${el.dataset.id}.start`, null); render(); },
   budgetShift: el => { const d = parseDay(UI.budgetMonth + '-01'); d.setMonth(d.getMonth() + (+el.dataset.n)); UI.budgetMonth = ym(d); render(); },
@@ -1154,13 +1204,14 @@ document.addEventListener('submit', async e => {
   const f = e.target; e.preventDefault();
   if (f.id === 'unlockForm') return doUnlock(f);
   const d = Object.fromEntries(new FormData(f));
-  if (['word', 'review', 'ownPick', 'idea'].includes(f.dataset.form)) f.reset();
+  if (['word', 'review', 'ownPick', 'idea', 'modeRange'].includes(f.dataset.form)) f.reset();
   if (f.dataset.form === 'ownPick' && d.text.trim()) { const s = f.dataset.step; await logPut(s, 'pick', {text: d.text.trim(), tag: ''}); await logPut(s, 'done', true); render(); }
   if (f.dataset.form === 'spend') { const amt = parseFloat(d.amount); if (!(amt >= 0)) return; await put(P.budget, `b|${uid()}`, {amount: amt, cat: d.cat, note: d.note.trim(), date: d.date}); UI.budgetMonth = d.date.slice(0, 7); closeSheet(); render(); toast('Saved on phone'); }
   if (f.dataset.form === 'mnote') { const key = f.dataset.key; const path = P.log(parseDay(key.slice(0, 10))); const v = getRec(path, key); const note = {}; mediaFields().forEach(x => { if ((d[x.id] || '').trim()) note[x.id] = d[x.id].trim(); }); await put(path, key, {...v, tag: d.tag || null, note}); closeSheet(); render(); toast('Note saved on phone'); }
   if (f.dataset.form === 'review' && d.text.trim()) { await put(P2.review, `rv|${uid()}`, {text: d.text.trim(), start: dk()}); render(); toast('Added. It comes back tomorrow.'); }
   if (f.dataset.form === 'word' && d.text.trim()) { await put(P2.words, `w|${uid()}`, {text: d.text.trim(), lang: d.lang, date: UI.tab === 'today' ? dk() : ymd(new Date())}); render(); toast('Word saved'); }
   if (f.dataset.form === 'sleep') { if (d.end && d.end <= d.start) return toast('Wake time must be after sleep time'); await put(P2.sleep, f.dataset.key || `sl|${uid()}`, {kind: d.kind || 'night', start: d.start, end: d.end || null}); closeSheet(); render(); }
+  if (f.dataset.form === 'modeRange') { if (!d.from || !d.to) return; if (d.to < d.from) return toast('The end date is before the start date'); await setShared(`mode.range.${uid()}`, {mode: d.mode, from: d.from, to: d.to}); render(); toast(`${modeDef(d.mode)?.name || 'Dates'} saved`); }
   if (f.dataset.form === 'idea' && d.text.trim()) { await put(P.custom, `idea|${uid()}`, {tag: d.tag, text: d.text.trim()}); openIdeaSheet(); render(); toast('Idea added'); }
 });
 document.addEventListener('toggle', e => { const d = e.target; if (d.classList?.contains('sgroup')) { d.open ? UI.setOpen.add(d.dataset.g) : UI.setOpen.delete(d.dataset.g); } }, true);
