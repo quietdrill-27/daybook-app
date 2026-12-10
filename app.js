@@ -2,7 +2,7 @@
    All content and data live in a private GitHub repo that the user picks at unlock.
    This file holds no content of its own. */
 'use strict';
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 
 /* ---------------- small helpers ---------------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -77,7 +77,7 @@ let OPS = [];                     // pending record changes [{id,path,key,t}]
 let MEDIAQ = [];                  // pending file uploads/deletes [{id,op,path,mime}]
 let POS = {};                     // flow position per day (this phone)
 const SYNC = {state: 'idle', last: 0, error: '', busy: false, again: false};
-const UI = {setOpen: new Set(), tab: 'today', day: new Date(), planPath: [], trackSeg: 'journal', budgetMonth: ym(new Date()), libQuery: '', ideaTag: {}, showAllIdeas: {}, rec: null};
+const UI = {setOpen: new Set(), tab: 'today', day: new Date(), planPath: [], trackSeg: 'together', budgetMonth: ym(new Date()), libQuery: '', ideaTag: {}, showAllIdeas: {}, rec: null};
 let installPrompt = null;
 
 const P = {
@@ -362,7 +362,9 @@ function viewWho() {
 const dk = () => ymd(UI.day);
 function flowAll() {
   const all = C().flow || []; const order = shared('flow.order') || []; const byId = Object.fromEntries(all.map(s => [s.id, s]));
-  return [...order.filter(id => byId[id]), ...all.map(s => s.id).filter(id => !order.includes(id))].map(id => byId[id]);
+  const ids = order.filter(id => byId[id]);
+  all.forEach((s, i) => { if (ids.includes(s.id)) return; let at = 0; for (let j = i - 1; j >= 0; j--) { const p = ids.indexOf(all[j].id); if (p >= 0) { at = p + 1; break; } } ids.splice(at, 0, s.id); }); // new steps land next to their neighbours
+  return ids.map(id => byId[id]);
 }
 function stepApplies(s, d) {
   if (s.kind === 'period' && !periodDay(s.period, d)) return false;
@@ -436,6 +438,7 @@ function stepStatus(s) {
   if (k === 'counters') return countersStatus(s);
   if (k === 'shelf') { const pk = shelfPick(dk()); return pk && getRec(P2.shelf, `pl|${pk[0].slice(3)}|${dk()}`) ? 'done' : ''; }
   if (k === 'period') return logGet(s.id, 'done') ? 'done' : '';
+  if (k === 'menu') { const ms = C().menu?.meals || []; const n = ms.filter(m => logGet(s.id, m.id)).length; return n === 0 ? '' : n >= ms.length ? 'done' : 'partial'; }
   return POS[`seen|${dk()}|${s.id}`] ? 'done' : '';
 }
 function curStepIndex(steps) { const id = POS[dk()]; const i = steps.findIndex(s => s.id === id); return i < 0 ? 0 : i; }
@@ -472,6 +475,7 @@ function renderStep(s, ctx) {
     case 'review': return renderReview(s) + tip;
     case 'counters': return renderCounters(s) + tip;
     case 'shelf': return renderShelfStep(s) + tip;
+    case 'menu': return renderMenu(s) + tip;
     case 'info': return dailyTip(s, UI.day) + `<div class="rows">${(s.rows || []).map(r => { const t = tplOk(r.text, ctx); return t ? `<div><b>${esc(r.label)}</b><span class="rtxt">${esc(t)}</span></div>` : ''; }).join('')}</div>${tip}`;
     case 'checklist': return `<ul class="list">${(s.items || []).map(it => checkRow(lk(s.id, it.id), P.log(UI.day), tpl(it.text, ctx), it.sub, it.tag)).join('')}</ul>${tip}`;
     case 'pick': return renderPick(s, ctx) + tip;
@@ -589,6 +593,7 @@ function renderBlocks(blocks, ctx, q = '') {
     if (b.type === 'rows') { const rows = (b.rows || []).map(r => { const t = tplOk(r.text, ctx); if (!t || (q && !`${r.label} ${t}`.toLowerCase().includes(q))) return ''; return `<div class="${r.label ? '' : 'nolabel'}">${r.label ? `<b>${hl(r.label)}</b>` : ''}<span class="rtxt">${hl(t)}${r.tag ? ` ${chip(r.tag)}` : ''}</span></div>`; }).join(''); return rows ? `<div>${title}<div class="rows">${rows}</div></div>` : ''; }
     if (b.type === 'list') { const it = (b.items || []).filter(x => !q || x.toLowerCase().includes(q)); return it.length ? `<div>${title}<ul class="bullets">${it.map(x => `<li>${hl(tpl(x, ctx))}</li>`).join('')}</ul></div>` : ''; }
     if (b.type === 'links') { const it = (b.items || []).filter(x => !q || `${x.title} ${x.note}`.toLowerCase().includes(q)); return it.length ? `${title}<ul class="links">${it.map(x => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer"><b>${hl(x.title)}</b>${x.note ? `<small>${hl(x.note)}</small>` : ''}</a></li>`).join('')}</ul>` : ''; }
+    if (b.type === 'menu') { const m = menuTable(q); return m ? `<div>${title}${m}</div>` : ''; }
     if (b.type === 'ideas') {
       return Object.keys(C().ideas || {}).map(t => { const it = ideasFor([t]).filter(x => !q || x.text.toLowerCase().includes(q)); return it.length ? `<div><p class="blk-title">${chip(t)}</p><ul class="bullets">${it.map(x => `<li>${x.star ? '★ ' : ''}${hl(x.text)}${x.mine ? ' <span class="tiny muted">(mine)</span>' : ''}</li>`).join('')}</ul></div>` : ''; }).join('') + (q ? '' : `<button class="btn sm" type="button" data-act="addIdea">${svg('plus')} Add my own idea</button>`);
     }
@@ -620,11 +625,11 @@ function viewPlan() {
 }
 
 /* ---------------- Track ---------------- */
-const TRACK_SEGS = [['journal', 'Journal'], ['recap', 'Recap'], ['balance', 'Balance'], ['sleep', 'Sleep'], ['words', 'Words'], ['shelf', 'Shelf'], ['tasks', 'Tasks'], ['checklists', 'Milestones'], ['budget', 'Budget']];
+const TRACK_SEGS = [['together', 'Together'], ['journal', 'Journal'], ['recap', 'Recap'], ['balance', 'Balance'], ['sleep', 'Sleep'], ['words', 'Words'], ['shelf', 'Shelf'], ['tasks', 'Tasks'], ['checklists', 'Milestones'], ['budget', 'Budget']];
 function viewTrack() {
   const has = {checklists: (C().checklists || []).length, budget: !!C().budget, words: !!C().words, sleep: !!C().sleep, shelf: !!C().shelf};
   const segs = TRACK_SEGS.filter(([id]) => has[id] === undefined || has[id]);
-  const body = {journal: viewJournal, recap: viewRecap, balance: viewBalance, sleep: viewSleep, words: viewWords, shelf: viewShelf, tasks: viewTasks, checklists: viewChecklists, budget: viewBudget}[UI.trackSeg] || viewJournal;
+  const body = {together: viewTogether, journal: viewJournal, recap: viewRecap, balance: viewBalance, sleep: viewSleep, words: viewWords, shelf: viewShelf, tasks: viewTasks, checklists: viewChecklists, budget: viewBudget}[UI.trackSeg] || viewJournal;
   return `<h2 class="h2">Track</h2><div class="segscroll" role="group" aria-label="Track sections">${segs.map(([id, n]) => `<button type="button" data-act="seg" data-seg="${id}" aria-pressed="${UI.trackSeg === id}">${n}</button>`).join('')}</div>${body()}`;
 }
 function viewShelf() {
@@ -697,7 +702,7 @@ function viewLibrary() {
   for (const r of C().reference || []) { const g = r.group || ''; if (!byGroup[g]) { byGroup[g] = []; groups.push(g); } byGroup[g].push(r); }
   const sec = r => { if (q && !r.title.toLowerCase().includes(q) && !sectionText(r, ctx).includes(q)) return ''; const body = renderBlocks(r.blocks, ctx, r.title.toLowerCase().includes(q) ? '' : q); return body ? `<details class="acc" ${q ? 'open' : ''}><summary>${esc(r.title)}</summary><div class="acc-body">${body}</div></details>` : ''; };
   const html = groups.map(g => { const inner = byGroup[g].map(sec).join(''); return inner ? `${g ? `<p class="eyebrow" style="margin-top:6px">${esc(g)}</p>` : ''}${inner}` : ''; }).join('');
-  return `<h2 class="h2">Library</h2><input type="search" id="libSearch" placeholder="Search everything" value="${esc(UI.libQuery)}" aria-label="Search">
+  return `<h2 class="h2">Library</h2>${askButton()}<input type="search" id="libSearch" placeholder="Search everything" value="${esc(UI.libQuery)}" aria-label="Search">
     <div id="libResults" style="display:flex;flex-direction:column;gap:10px">${html || '<div class="card empty">Nothing matches.</div>'}</div>`;
 }
 function openIdeaSheet() {
@@ -715,7 +720,7 @@ function viewSettings() {
   const n = waiting(); const conn = L.conn || {}; const steps = flowAll(); const off = new Set(shared('flow.off') || []);
   const conf = budgetConf(); const tok = conn.token ? `${conn.token.slice(0, 11)}…${conn.token.slice(-4)}` : '';
   const people = C().people || [];
-  return `<h2 class="h2">Settings</h2>
+  return `<h2 class="h2">Settings</h2>${askButton()}
   <details class="sgroup" data-g="sync" ${UI.setOpen?.has('sync') ? 'open' : ''}><summary><span class="grow"><b>Sync</b><small>${n ? `${n} waiting` : 'All synced'}</small></span></summary><div class="setlist">
     <div class="setrow"><div class="grow"><b>${n ? `${n} change${n === 1 ? '' : 's'} waiting` : 'Everything synced'}</b><small>Last synced ${esc(ago(SYNC.last))}${SYNC.error ? `. ${esc(SYNC.error)}` : ''}</small></div><button class="btn sm primary" type="button" data-act="syncNow">${svg('sync')} Sync</button></div>
     <div class="setrow"><div class="grow"><b>Sync automatically</b><small>When online, after each change and when the app opens</small></div>${sw('toggleLocal', L.autoSync, 'Sync automatically', 'data-k="autoSync"')}</div>
@@ -829,7 +834,7 @@ async function savePhoto(file) {
 
 
 /* ---------------- research features ---------------- */
-const P2 = {shelf: 'data/shelf.json', review: 'data/review.json', words: 'data/words.json', sleep: 'data/sleep.json'};
+const P2 = {shelf: 'data/shelf.json', review: 'data/review.json', words: 'data/words.json', sleep: 'data/sleep.json', requests: 'data/requests.json'};
 function ageMonths(d = new Date()) { const c = C().counter; if (!c?.from) return null; const b = parseDay(c.from); let m = (d.getFullYear() - b.getFullYear()) * 12 + d.getMonth() - b.getMonth(); if (d.getDate() < b.getDate()) m--; return m; }
 const timeOf = t => new Date(t).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
 const extOf = mime => mime.includes('jpeg') ? 'jpg' : mime.includes('png') ? 'png' : mime.startsWith('video/') ? (mime.includes('webm') ? 'webm' : mime.includes('quicktime') ? 'mov' : 'mp4') : mime.includes('webm') ? 'webm' : 'm4a';
@@ -1070,6 +1075,8 @@ function dailyTip(s, d) { const it = s.daily?.items || []; if (!it.length) retur
 function nudges() {
   const out = []; const now = new Date();
   const exp = L.conn?.expires; if (exp) { const n = dayDiff(parseDay(exp), now); if (n <= 30) out.push(`<div class="nudge ${n < 0 ? 'bad' : ''}"><span class="grow">${n < 0 ? 'The GitHub token has ended. Sync is paused until you add a new one.' : `The GitHub token ends in ${n} day${n === 1 ? '' : 's'}. Make a new one before then.`}</span><button class="btn sm" type="button" data-act="tab" data-tab="settings">Settings</button></div>`); }
+  const nw = newFromOthers(); if (nw.n) out.push(`<button class="nudge info" type="button" data-act="openTogether" data-who="${esc(nw.who)}"><span class="grow">${esc(personName(nw.who) || 'Someone')} added ${nw.n} new thing${nw.n === 1 ? '' : 's'}${nw.what ? `: ${esc(nw.what)}` : ''}.</span><small>See</small></button>`);
+  const ans = entries(P2.requests, 'rq|').filter(([, v]) => v.reply && !v.seen && (!v.from || v.from === L.me)); if (ans.length) out.push(`<button class="nudge info" type="button" data-act="askOpen"><span class="grow">${ans.length === 1 ? 'Your request has an answer' : `${ans.length} requests have answers`}.</span><small>Read</small></button>`);
   if (MODES()) { const r = nextRange(now); const def = r && modeDef(r.mode); const n = r ? dayDiff(parseDay(r.from), now) : 99; if (def && n <= (def.soonDays ?? 7) && !modeAt(now).range && !modeDef(modeBase())?.ignoresDated) out.push(`<div class="nudge"><span class="grow">${esc(tpl(def.soon || '{name} starts in {n} days.', {name: def.name, n: n === 1 ? '1' : n}).replace('in 1 days', 'tomorrow'))}</span></div>`); }
   const lb = L.lastBackup || L.since || Date.now(); const snooze = L.backupSnooze || 0;
   if (Date.now() - lb > 30 * 864e5 && Date.now() > snooze && Object.keys(FILES).length) out.push(`<div class="nudge"><span class="grow">Time for the monthly backup file.</span><button class="btn sm primary" type="button" data-act="exportData">Download</button><button class="btn sm" type="button" data-act="backupLater">Later</button></div>`);
@@ -1126,6 +1133,15 @@ const ACT = {
   planGo: el => { UI.planPath = UI.planPath.slice(0, +el.dataset.depth); render(); },
   planNow: () => { UI.planPath = nowPath(); render(); },
   seg: el => { UI.trackSeg = el.dataset.seg; render(); },
+  togSpan: el => { UI.togSpan = el.dataset.v; UI.togShift = 0; render(); },
+  togShift: el => { UI.togShift = Math.min(0, (UI.togShift || 0) + +el.dataset.n); render(); },
+  togWho: el => { UI.togWho = el.dataset.v; render(); },
+  openTogether: async el => { L.seenOther = Date.now(); await saveLocal(); UI.tab = 'track'; UI.trackSeg = 'together'; UI.togWho = el.dataset.who || UI.togWho; render(); window.scrollTo(0, 0); },
+  askOpen: () => openAskSheet(),
+  menuEdit: el => openMenuSheet(+el.dataset.wd),
+  menuDay: el => openMenuSheet(+el.dataset.v),
+  menuReset: async el => { const wd = +el.dataset.wd; for (const m of C().menu?.meals || []) await setShared(`menu.${wd}.${m.id}`, null); openMenuSheet(wd); render(); toast('Back to the plan'); },
+  askDel: async el => { if (!confirmDel('Delete this request?')) return; await put(P2.requests, el.dataset.key, null); openAskSheet(); render(); },
   openDay: el => { UI.day = parseDay(el.dataset.day); const steps = flowSteps(); const sum = steps.find(s => s.kind === 'summary'); if (sum) POS[dk()] = sum.id; UI.tab = 'today'; render(); window.scrollTo(0, 0); },
   setModeBase: async el => { await setShared('mode.base', el.dataset.v); render(); toast(`Now: ${modeAt().name}`); },
   delModeRange: async el => { if (!confirmDel('Delete these dates?')) return; await setShared(`mode.range.${el.dataset.id}`, null); render(); },
@@ -1212,6 +1228,8 @@ document.addEventListener('submit', async e => {
   if (f.dataset.form === 'word' && d.text.trim()) { await put(P2.words, `w|${uid()}`, {text: d.text.trim(), lang: d.lang, date: UI.tab === 'today' ? dk() : ymd(new Date())}); render(); toast('Word saved'); }
   if (f.dataset.form === 'sleep') { if (d.end && d.end <= d.start) return toast('Wake time must be after sleep time'); await put(P2.sleep, f.dataset.key || `sl|${uid()}`, {kind: d.kind || 'night', start: d.start, end: d.end || null}); closeSheet(); render(); }
   if (f.dataset.form === 'modeRange') { if (!d.from || !d.to) return; if (d.to < d.from) return toast('The end date is before the start date'); await setShared(`mode.range.${uid()}`, {mode: d.mode, from: d.from, to: d.to}); render(); toast(`${modeDef(d.mode)?.name || 'Dates'} saved`); }
+  if (f.dataset.form === 'ask' && d.text.trim()) { await put(P2.requests, `rq|${uid()}`, {text: d.text.trim(), kind: d.kind || 'change', at: Date.now(), status: 'new', from: L.me}); f.reset(); openAskSheet(); render(); toast(navigator.onLine ? 'Sent. It is in the list below.' : 'Saved on phone. It goes out when you are online.'); }
+  if (f.dataset.form === 'menu') { const wd = +f.dataset.wd; const M = C().menu; for (const m of M.meals) { const v = (d[m.id] || '').trim(); const def = M.days[wd]?.[m.id] || ''; await setShared(`menu.${wd}.${m.id}`, v && v !== def ? v : null); } closeSheet(); render(); toast('Menu saved'); }
   if (f.dataset.form === 'idea' && d.text.trim()) { await put(P.custom, `idea|${uid()}`, {tag: d.tag, text: d.text.trim()}); openIdeaSheet(); render(); toast('Idea added'); }
 });
 document.addEventListener('toggle', e => { const d = e.target; if (d.classList?.contains('sgroup')) { d.open ? UI.setOpen.add(d.dataset.g) : UI.setOpen.delete(d.dataset.g); } }, true);
@@ -1246,3 +1264,98 @@ function startTimer() { clearInterval(timer); if (L.syncEvery > 0) timer = setIn
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadController || reloaded || UI.rec) return; reloaded = true; location.reload(); });
   }
 })();
+
+/* ---------------- Together: what each person did with her ---------------- */
+function personActs(fromDay, toDay) {
+  const out = {}; const me = id => out[id] || (out[id] = {days: new Set(), acts: 0, ticks: 0, notes: 0, media: 0, words: 0, ms: 0, tags: {}, feed: []});
+  const itemTag = {}; for (const s of C().flow || []) for (const it of s.items || []) if (it.tag) itemTag[`${s.id}|${it.id}`] = it.tag;
+  const stepTitle = Object.fromEntries((C().flow || []).map(s => [s.id, s.short || s.title]));
+  for (const path in FILES) {
+    if (!path.startsWith('data/log/')) continue;
+    for (const [k, v, rec] of entries(path)) {
+      const [day, step, item] = k.split('|'); if (!day || day < fromDay || day > toDay || !rec.by) continue;
+      const x = me(rec.by); const tg = tag => { if (tag) x.tags[tag] = (x.tags[tag] || 0) + 1; };
+      if (step === 'media') { x.media++; x.days.add(day); tg(v.tag); x.feed.push({t: rec.t, day, kind: v.kind, path: v.path, text: v.note ? Object.values(v.note).join(' · ') : (v.kind === 'photo' ? 'Photo' : 'Voice note')}); continue; }
+      if (item === 'pick' && v?.text) { if (getRec(path, `${day}|${step}|done`)) { x.acts++; x.days.add(day); tg(v.tag); x.feed.push({t: rec.t, day, text: v.text, tag: v.tag}); } continue; }
+      if (item === 'done' || step === 'day') continue;
+      if (typeof v === 'string' && v.trim() && /^\d+$/.test(item)) { x.notes++; x.days.add(day); x.feed.push({t: rec.t, day, text: v.trim(), note: true}); continue; }
+      if (v === true) { x.ticks++; x.days.add(day); tg(itemTag[`${step}|${item}`]); }
+    }
+  }
+  for (const [, v, rec] of entries(P2.words, 'w|')) if (rec.by && v.date >= fromDay && v.date <= toDay) { const x = me(rec.by); x.words++; x.feed.push({t: rec.t, day: v.date, text: `New word: ${v.text}`}); }
+  const msName = {}; for (const g of C().checklists || []) for (const i of g.items || []) msName[i.id] = i.text;
+  for (const [k, v, rec] of entries(P.track, 'cl|')) { const day = ymd(new Date(rec.t)); if (v && rec.by && day >= fromDay && day <= toDay) { const x = me(rec.by); x.ms++; x.feed.push({t: rec.t, day, text: `Milestone: ${msName[k.slice(3)] || ''}`}); } }
+  for (const [, v, rec] of entries(P2.shelf, 'sh|')) { const day = ymd(new Date(rec.t)); if (rec.by && day >= fromDay && day <= toDay) me(rec.by).feed.push({t: rec.t, day, text: `Added to the shelf: ${v.title || ''}`}); }
+  for (const id in out) out[id].feed.sort((a, b) => b.t - a.t);
+  return out;
+}
+function togRange() {
+  const span = UI.togSpan || 'week'; const s = UI.togShift || 0; const now = new Date();
+  if (span === 'month') { const d = new Date(now.getFullYear(), now.getMonth() + s, 1); const k = ym(d); return [`${k}-01`, ymd(new Date(d.getFullYear(), d.getMonth() + 1, 0)), monthLabel(k)]; }
+  const [a, b] = weekRange(addDays(now, 7 * s)); return [a, b, `${dayLabel(parseDay(a))} to ${dayLabel(parseDay(b))}`];
+}
+function viewTogether() {
+  const [a, b, label] = togRange(); const all = personActs(a, b); const people = C().people || [];
+  const who = UI.togWho || people.find(p => p.id !== L.me)?.id || people[0]?.id;
+  const x = all[who] || {days: new Set(), acts: 0, ticks: 0, notes: 0, media: 0, words: 0, ms: 0, tags: {}, feed: []};
+  const top = Object.entries(x.tags).sort((p, q) => q[1] - p[1]).slice(0, 4);
+  if (L.seenOther == null || Date.now() - L.seenOther > 5000) { L.seenOther = Date.now(); saveLocal(); }
+  const both = people.map(p => { const y = all[p.id]; return `<div><b>${y ? y.days.size : 0}</b><span>${esc(p.name)}: days</span></div>`; }).join('');
+  return `${miniSeg('togWho', who, people.map(p => [p.id, `With ${p.name}`]))}
+    <div class="daybar"><button class="icon-btn" type="button" data-act="togShift" data-n="-1" aria-label="Earlier">${svg('left')}</button><div class="daypick">${esc(label)}</div><button class="icon-btn" type="button" data-act="togShift" data-n="1" aria-label="Later" ${(UI.togShift || 0) >= 0 ? 'disabled' : ''}>${svg('right')}</button></div>
+    ${miniSeg('togSpan', UI.togSpan || 'week', [['week', 'Week'], ['month', 'Month']])}
+    <section class="card"><span class="eyebrow">With ${esc(personName(who))}</span>
+      <div class="stat"><div><b>${x.days.size}</b><span>days</span></div><div><b>${x.acts}</b><span>activities</span></div><div><b>${x.media}</b><span>photos, voice</span></div></div>
+      <div class="stat"><div><b>${x.ticks}</b><span>ticks</span></div><div><b>${x.words}</b><span>new words</span></div><div><b>${x.ms}</b><span>milestones</span></div></div>
+      ${top.length ? `<p class="small"><b>Most time on:</b> ${top.map(([tg]) => chip(tg)).join(' ')}</p>` : ''}
+      ${people.length > 1 ? `<div class="stat sm">${both}</div>` : ''}</section>
+    <section class="card"><span class="eyebrow">Latest with ${esc(personName(who))}</span>
+      ${x.feed.length ? `<ul class="list feed">${x.feed.slice(0, 25).map(f => `<li>${f.kind === 'photo' ? `<img class="thumb" alt="Photo" data-src="${esc(f.path)}" data-mime="image/jpeg">` : ''}<span class="li-body"><span class="s">${esc(dayLabel(parseDay(f.day)))}${f.tag ? ` ${chip(f.tag)}` : ''}</span><span class="t">${f.note ? '“' : ''}${esc(f.text.slice(0, 220))}${f.note ? '”' : ''}</span></span>${f.kind ? `<button class="icon-btn" type="button" data-act="openDay" data-day="${esc(f.day)}" aria-label="Open day">${svg('right')}</button>` : ''}</li>`).join('')}</ul>` : `<p class="muted small">Nothing from ${esc(personName(who))} in this ${UI.togSpan === 'month' ? 'month' : 'week'} yet. It shows here after their phone syncs.</p>`}</section>`;
+}
+function newFromOthers() {
+  const since = L.seenOther ?? L.since ?? Date.now(); if (!L.me) return {n: 0};
+  const by = {}; const what = {};
+  const bump = (rec, w) => { if (rec.by && rec.by !== L.me && rec.by !== 'me' && rec.t > since && rec.v != null) { by[rec.by] = (by[rec.by] || 0) + 1; if (w) (what[rec.by] || (what[rec.by] = new Set())).add(w); } };
+  for (const path in FILES) { if (!path.startsWith('data/log/')) continue; for (const k in FILES[path].records) { const r = FILES[path].records[k]; const [, step, item] = k.split('|'); if (step === 'media') bump(r, r.v?.kind === 'photo' ? 'photos' : 'voice notes'); else if (item === 'pick' || (/^\d+$/.test(item || '') && typeof r.v === 'string')) bump(r, item === 'pick' ? 'activities' : 'notes'); } }
+  for (const k in FILES[P2.words]?.records || {}) bump(FILES[P2.words].records[k], 'words');
+  const who = Object.keys(by).sort((p, q) => by[q] - by[p])[0]; if (!who) return {n: 0};
+  return {who, n: by[who], what: [...(what[who] || [])].slice(0, 3).join(', ')};
+}
+
+/* ---------------- Ask for a change ---------------- */
+function openAskSheet() {
+  const R = C().requests || {}; const list = entries(P2.requests, 'rq|').sort((a, b) => b[1].at - a[1].at);
+  for (const [k, v] of list) if (v.reply && !v.seen && (!v.from || v.from === L.me)) put(P2.requests, k, {...v, seen: true});
+  const kinds = R.kinds || [['change', 'Change something'], ['add', 'Add something'], ['problem', 'Something is wrong'], ['question', 'A question']];
+  const st = v => v.status === 'done' ? 'Done' : v.status === 'working' ? 'Being worked on' : v.status === 'no' ? 'Not possible' : 'Waiting';
+  openSheet(R.title || 'Ask for a change', `<form class="card" data-form="ask"><p class="small">${esc(R.sub || 'Write what you want in your own words. Your request is saved with your data and picked up from there.')}</p>
+    <label class="field">What kind<select name="kind">${kinds.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join('')}</select></label>
+    <label class="field">Your request<textarea name="text" rows="5" required placeholder="${esc(R.placeholder || 'For example: make the morning steps shorter')}"></textarea></label>
+    <button class="btn primary block" type="submit">Send request</button></form>
+    ${list.length ? `<section class="card"><span class="eyebrow">Your requests</span><ul class="list">${list.map(([k, v, rec]) => `<li><span class="li-body"><span class="s">${esc(dayLabel(new Date(v.at)))} · ${esc(personName(rec.by))} · <b class="rqst ${esc(v.status || 'new')}">${st(v)}</b></span><span class="t">${esc(v.text)}</span>${v.reply ? `<span class="reply">${esc(v.reply)}</span>` : ''}</span>${v.status === 'new' || !v.status ? `<button class="icon-btn" type="button" data-act="askDel" data-key="${esc(k)}" aria-label="Delete">${svg('trash')}</button>` : ''}</li>`).join('')}</ul></section>` : ''}`, 'ask');
+}
+function askButton() { const R = C().requests; if (!R) return ''; const open = entries(P2.requests, 'rq|').filter(([, v]) => v.status !== 'done' && v.status !== 'no').length;
+  return `<button class="askbtn" type="button" data-act="askOpen">${svg('edit')}<span class="grow"><b>${esc(R.title || 'Ask for a change')}</b><small>${open ? `${open} waiting` : esc(R.hint || 'Tell us what to change in the app')}</small></span>${svg('right')}</button>`; }
+
+/* ---------------- food menu ---------------- */
+const menuText = (wd, mid) => shared(`menu.${wd}.${mid}`) ?? C().menu?.days?.[wd]?.[mid] ?? '';
+const MENU_ORDER = [1, 2, 3, 4, 5, 6, 0];
+function renderMenu(s) {
+  const M = C().menu; if (!M) return ''; const wd = UI.day.getDay();
+  return `<ul class="list">${M.meals.map(m => checkRow(lk(s.id, m.id), P.log(UI.day), menuText(wd, m.id) || '–', m.name)).join('')}</ul>
+    ${M.fallback ? `<div class="card flat"><b>${esc(M.fallbackLabel || 'Tired day?')}</b><p>${esc(M.fallback)}</p></div>` : ''}
+    ${(M.grab || []).length ? `<div><p class="blk-title">${esc(M.grabLabel || 'Grab list')}</p><ul class="bullets">${M.grab.map(g => `<li>${esc(g)}</li>`).join('')}</ul></div>` : ''}
+    <button class="btn sm" type="button" data-act="menuEdit" data-wd="${wd}">${svg('edit')} Change ${esc(WD[wd])}'s menu</button>`;
+}
+function menuTable(q = '') {
+  const M = C().menu; if (!M) return '';
+  const rows = MENU_ORDER.map(wd => { const txt = M.meals.map(m => `${m.name}: ${menuText(wd, m.id)}`).join(' · '); return (!q || `${WD[wd]} ${txt}`.toLowerCase().includes(q)) ? `<div><b>${esc(WD[wd].slice(0, 3))}</b><span class="rtxt">${M.meals.map(m => `<span class="ml"><i>${esc(m.name)}</i> ${esc(menuText(wd, m.id))}</span>`).join('')}</span></div>` : ''; }).join('');
+  return rows ? `<div class="rows menu">${rows}</div><button class="btn sm" type="button" data-act="menuEdit" data-wd="${new Date().getDay()}">${svg('edit')} Change the menu</button>` : '';
+}
+function openMenuSheet(wd) {
+  const M = C().menu; if (!M) return;
+  openSheet(M.editTitle || 'Change the menu', `${miniSeg('menuDay', wd, MENU_ORDER.map(x => [x, WD[x].slice(0, 3)]))}
+    <form class="card" data-form="menu" data-wd="${wd}"><p class="small muted">${esc(WD[wd])}. Change any meal. Leave it as it is to keep the plan. Both phones get the change.</p>
+    ${M.meals.map(m => `<label class="field">${esc(m.name)}<textarea name="${esc(m.id)}" rows="2">${esc(menuText(wd, m.id))}</textarea></label>`).join('')}
+    <button class="btn primary block" type="submit">Save ${esc(WD[wd])}</button><button class="btn block" type="button" data-act="menuReset" data-wd="${wd}">Back to the original plan</button></form>`, 'menu');
+}
